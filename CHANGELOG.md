@@ -5,76 +5,15 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+Entries are added when a version is tagged, not as each change lands. Work
+sitting on a branch between releases is described by its commits and by the
+release's compare link; it enters this file at tag time, under that version.
+
 This file was reconstructed from the git history, which uses
 [Conventional Commits](https://www.conventionalcommits.org/). Releases up to and
 including `v0.13.2` are the upstream fork's; entries below `v0.6.1` belong to the
 original [`race604/clock-tui`](https://github.com/race604/clock-tui) and are
 summarised rather than enumerated.
-
-## [Unreleased]
-
-### Added
-
-- **Theme registry in `theme.toml`.** Themes can be registered outside the
-  binary's built-in set, found through the same XDG search as `config.toml`. A
-  registered theme overrides a built-in of the same name, so the file extends
-  and substitutes with one mechanism. A role left unset inherits the base
-  style; a bad color drops only its own theme and reports which theme and role.
-- `--list-themes`, printing built-in plus registered names. Without it a typo
-  in `theme.toml` is indistinguishable from a theme that renders like the
-  default.
-- `parse_color` accepts 256-palette indices (`colour171`, `color171`, `171`),
-  for `--color` as well as for theme roles. Previously only names and hex were
-  accepted, and the sixteen names are remapped by the client terminal's scheme,
-  so an absolute palette index was unreachable.
-- `flexoki` theme for both widget scripts, using the [Flexoki](https://stephango.com/flexoki)
-  400 series in truecolor (`38;2;R;G;B`) rather than 256-palette approximations,
-  since the palette is defined in hex.
-- `tclock-gh-pending` widget: open pull requests and issues across the
-  authenticated user's repositories, grouped by repository, with bot-authored
-  entries marked and a `--details` mode for a popup action. Ships with inline
-  unit tests behind `--self-test`.
-- `deny.toml` for `cargo-deny`: license allow-list, banned wildcard
-  dependencies, and a crates.io-only source policy.
-- `CHANGELOG.md` (this file).
-
-### Changed
-
-- **Clock header is now rendered in pt-BR** — `Quarta-feira, 26 de agosto de 2026`
-  instead of `Wednesday, August 26 2026`. Implemented with fixed weekday and
-  month tables rather than chrono's `unstable-locales` feature, to avoid
-  widening the dependency surface for two words.
-- **The timezone moved to its own header line.** A long IANA name such as
-  `America/Sao_Paulo` pushed the date off-center on narrow terminals.
-- CI reordered into three dependent jobs — Lint, then Security, then Tests —
-  replacing the single `build` job. A supply-chain finding now stops the
-  pipeline before the test job runs.
-- CI Security stage runs `cargo audit --deny warnings` and `cargo deny check`.
-  The `--deny warnings` flag is deliberate: `cargo-audit` exits 0 on
-  informational advisories by default.
-- CI Tests stage runs `shellcheck --severity=warning` and the widget scripts'
-  own `--self-test`.
-- `xtask` declares `license = "MIT"` and pins its path dependency, both required
-  for `cargo deny check` to pass.
-
-### Fixed
-
-- **Header text is centered by character count, not byte length.** `text.len()`
-  is bytes, so an accented header such as `Sábado, 1 de março de 2026` was
-  shifted left of center by exactly its accent count. Latent upstream; only
-  observable once the header carried accents.
-- **A multi-line header no longer disappears.** Vertical padding grows by two
-  rows per extra header line, not one: `render_centered` splits a block's
-  padding evenly above and below the clock, so a single added row was rounded
-  away by integer division and the clearance check then refused to draw the
-  header at all.
-
-### Security
-
-- `lru` updated from 0.18.0 to 0.18.2, resolving
-  [RUSTSEC-2026-0253](https://rustsec.org/advisories/RUSTSEC-2026-0253) —
-  potential use-after-free from missing panic safety in `LruCache::pop()`,
-  reachable transitively through `ratatui-core`.
 
 ## [0.13.2] - 2026-08-25
 
@@ -252,7 +191,6 @@ Everything before this point is the original `race604/clock-tui`: the four
 modes (clock, timer, stopwatch, countdown), config-file support, and the
 stopwatch's exit-time display.
 
-[Unreleased]: https://github.com/akitaonrails/clock-tui/compare/v0.13.2...HEAD
 [0.13.2]: https://github.com/akitaonrails/clock-tui/compare/v0.13.1...v0.13.2
 [0.13.1]: https://github.com/akitaonrails/clock-tui/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/akitaonrails/clock-tui/compare/v0.12.1...v0.13.0
