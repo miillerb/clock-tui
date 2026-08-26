@@ -3,6 +3,9 @@ name = "xtask"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.88"
+# Sem este campo o cargo-deny marca o crate como unlicensed e reprova o estagio
+# de seguranca. Acompanha a licenca do workspace.
+license = "MIT"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -10,4 +13,4 @@ rust-version = "1.88"
 clap = { version = "4.6", features = ["derive"] }
 clap_mangen = "0.3"
 clap_complete = "4.6"
-clock-tui = { path = "../clock-tui" }
+clock-tui = { path = "../clock-tui", version = "0.13" }
