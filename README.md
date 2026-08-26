@@ -187,6 +187,20 @@ widget_themes = ["default", "evangelion", "nerv"]
 
 An empty or single-item list makes `Shift+T` harmless. For coherent app + bundled-widget theming, keep built-in names such as `default`, `evangelion`, and `nerv` unless you also add the palette to both `tclock` and `tclock-system-health`.
 
+Themes beyond the three built-ins are registered in `theme.toml`, found through the same search order as `config.toml`. A registered theme joins the `Shift+T` cycle on its own — registering is the only step needed to reach it — and one whose name matches a built-in overrides it. `tclock --list-themes` prints every name the binary can render, built-in and registered, together with any errors in the file. See [Theme registry](./docs/theme-registry.md).
+
+```toml
+# ~/.config/tclock/theme.toml
+[themes.flexoki]
+clock = "#4385BE"
+text = "#878580"
+widget = "#CECDC3"
+title = "#CECDC3"
+marker = "#3AA99F"
+```
+
+Colors accept a name, `#RRGGBB`, or a 256-palette index (`colour171`, `color171`, `171`) — the same forms as `--color`. Prefer an index or hex: the sixteen named colors are remapped by the client terminal's scheme, so the same name is legible under one and nearly invisible under another.
+
 ### Widget popup actions
 
 A widget can bind any single character except the reserved quit key `q` to a popup command. The action reruns the widget command by default and appends `args`, which lets one executable provide both its compact status and its detailed view. Set `command` on the action to run a different executable instead. Action commands receive the current `TCLOCK_WIDGET_THEME` just like normal refreshes.

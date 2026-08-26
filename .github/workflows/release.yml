@@ -92,7 +92,8 @@ jobs:
           install -Dm0644 LICENSE "$STAGE/LICENSE"
           install -Dm0644 README.md "$STAGE/README.md"
           install -Dm0644 docs/widget-themes.md "$STAGE/docs/widget-themes.md"
-          tar czf ${{ matrix.artifact }}.tar.gz -C "$STAGE" tclock tclock-system-health LICENSE README.md docs/widget-themes.md
+          install -Dm0644 docs/theme-registry.md "$STAGE/docs/theme-registry.md"
+          tar czf ${{ matrix.artifact }}.tar.gz -C "$STAGE" tclock tclock-system-health LICENSE README.md docs/widget-themes.md docs/theme-registry.md
           rm -rf "$STAGE"
 
       - name: Compute SHA256

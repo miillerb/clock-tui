@@ -1,10 +1,13 @@
 # AGENTS.md
 
 ## Commands
-- CI parity is `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo build --locked --verbose`, `cargo test --locked --verbose`, then `cargo xtask` followed by `git diff --exit-code assets/gen` (`.github/workflows/rust.yml`). Run all before claiming CI parity.
+- CI is three dependent jobs in `.github/workflows/rust.yml`, in this order. Run all before claiming CI parity.
+  - **Lint**: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`.
+  - **Security**: `cargo audit --deny warnings`, `cargo deny --all-features check`. The `--deny warnings` is deliberate — `cargo-audit` exits 0 on informational advisories, which is how an unsound-but-not-yet-CVE finding stays invisible.
+  - **Tests**: `cargo build --locked --verbose`, `cargo test --locked --verbose`, `cargo xtask` followed by `git diff --exit-code assets/gen`, then `shellcheck --severity=warning` and `--self-test` on the widget scripts in `examples/widgets/`.
+- The ordering is the point: a supply-chain finding stops the pipeline before the test job spends minutes proving that compromised code behaves.
 - Local aliases live in `.cargo/config.toml`: `cargo main -- <tclock args>` runs the app crate, and `cargo xtask` runs the generator helper.
 - For package-scoped checks, use the workspace package names: `cargo test --package clock-tui` or `cargo test --package xtask`.
-- Rust CI enforces rustfmt, clippy warnings as errors, locked dependency resolution, tests, and generated completion/manpage drift.
 
 ## Repo shape
 - Root is a Cargo workspace with two members: `clock-tui` (the published app crate) and `xtask` (generation helper).
@@ -23,9 +26,12 @@
 
 ## Runtime gotchas
 - Config is loaded from the first existing candidate in this order: absolute `$XDG_CONFIG_HOME/tclock/config.toml`, `~/.config/tclock/config.toml`, then `dirs::config_dir()/tclock/config.toml` as the OS-native fallback. Duplicate paths are removed; missing config is ignored, and invalid TOML prints an error then falls back to defaults.
+- `theme.toml` sits beside `config.toml` and goes through the same resolver (`tclock_paths_from_dirs` in `clock-tui/src/config.rs`), so the two can never look in different places. It registers themes outside the built-in set; a registered name overrides a built-in. Registered themes join the `Shift+T` cycle on their own, appended after `widget_themes` in sorted order — sorted because the registry is a `HashMap` and cycle order must not vary per run. A theme with an unparseable color is dropped and reported by name and role, leaving the rest of the file working. Contributor-facing detail: every theme-name comparison goes through `normalize_theme_name` (trim + Unicode lowercase); do not reintroduce `to_ascii_lowercase` or `eq_ignore_ascii_case`, which silently break accented names. User-facing guide is `docs/theme-registry.md`.
+- Built-in themes are still a closed `match` in `ClockTheme::named`; `BUILTIN_THEMES` must be kept in step with it, since `--list-themes` derives from that constant rather than from the match.
 - The main key bindings are in `clock-tui/src/bin/main.rs`: `q` exits, space pauses/resumes supported modes, and `c`/`w`/`t` switch to clock/stopwatch/timer. There is no countdown switch key in the main loop. Visible clock widgets can contribute character bindings through `[[clock.widgets.popup_actions]]`; these are tried before built-in mode switches (`q` remains reserved). Popup input is modal: `Esc` closes, arrows/PageUp/PageDown/Home/End and the mouse wheel scroll. Other clock-mode keys (`Shift+T` theme cycle, `g` widget-group cycle, `z` clock-only layout toggle, `Home`/`End` widget scroll) are forwarded to `App::on_key`, which dispatches them in `clock-tui/src/app.rs`.
 - Clock widgets are config-only under `[[clock.widgets]]`, clock-mode only, implemented in `clock-tui/src/app/modes/clock_widget.rs`; widget commands and generic popup-action commands run from managed worker state, not from `Widget::render()`. Popup actions rerun the widget command plus configured `args` unless they provide a replacement `command`; the clock framework owns key routing/execution/modal UI while the command owns action semantics.
 - An optional `group` on a widget makes it part of a set cycled with `g`; ungrouped widgets are always visible. Group membership is filtered in `ClockWidgets::render`, which is what sets `visible`, and `tick()` skips non-visible widgets — so a hidden group costs no subprocesses.
 
 ## Tests
-- Focused unit tests exist in `clock-tui/src/config.rs` and `clock-tui/src/app/modes/clock_widget.rs`; use Cargo’s standard filter, e.g. `cargo test clock_widget --package clock-tui`.
+- Focused unit tests exist in `clock-tui/src/config.rs`, `clock-tui/src/app.rs` and `clock-tui/src/app/modes/`; use Cargo’s standard filter, e.g. `cargo test clock_widget --package clock-tui`.
+- The bash widgets in `examples/widgets/` carry their own inline tests: `bash examples/widgets/tclock-gh-pending --self-test` runs them with no network access. Keep them inline and runnable rather than moving them to a harness the release tarball would not ship.

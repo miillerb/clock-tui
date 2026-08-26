@@ -25,5 +25,6 @@ package() {
     install -Dm0755 -t "$pkgdir/usr/bin/"                 "tclock-system-health"
     install -Dm0644 -t "$pkgdir/usr/share/doc/$_pkgname/" "README.md"
     install -Dm0644 -t "$pkgdir/usr/share/doc/$_pkgname/" "docs/widget-themes.md"
+    install -Dm0644 -t "$pkgdir/usr/share/doc/$_pkgname/" "docs/theme-registry.md"
     install -Dm0644 LICENSE "$pkgdir/usr/share/licenses/$_pkgname/LICENSE"
 }
