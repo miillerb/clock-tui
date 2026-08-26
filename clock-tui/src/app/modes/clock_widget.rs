@@ -195,6 +195,15 @@ impl ThemeRegistry {
         self.themes.get(name.trim().to_ascii_lowercase().as_str())
     }
 
+    /// Names registered in theme.toml, sorted. Sorted rather than in file
+    /// order because the backing map is a HashMap: without it the Shift+T
+    /// cycle would come out in a different order on every run.
+    pub(crate) fn registered_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.themes.keys().cloned().collect();
+        names.sort();
+        names
+    }
+
     /// Every theme name this binary can render, built-ins plus registered,
     /// sorted and deduplicated.
     pub(crate) fn known_names(&self) -> Vec<String> {

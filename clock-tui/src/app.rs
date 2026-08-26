@@ -231,12 +231,22 @@ impl App {
                 timezone,
             } => {
                 let clock_config = config.as_ref().map(|c| &c.clock);
+
+                // Themes registered in theme.toml, on top of the built-ins. A
+                // rejected theme is reported and skipped rather than aborting:
+                // the clock still has to draw.
+                let (registry, errors) = ThemeRegistry::from_file(&ThemeFile::load());
+                for error in errors {
+                    eprintln!("tclock: {error}");
+                }
+
                 let widget_themes = resolve_widget_themes(
                     self.theme.as_deref(),
                     std::env::var(WIDGET_THEME_ENV).ok().as_deref(),
                     clock_config
                         .map(|c| c.widget_themes.clone())
                         .unwrap_or_default(),
+                    registry.registered_names(),
                 );
                 let mut clock = Clock::new(
                     size,
@@ -248,14 +258,6 @@ impl App {
                     clock_config.map(|c| c.widgets.clone()).unwrap_or_default(),
                     widget_themes,
                 );
-
-                // Themes registered in theme.toml, on top of the built-ins. A
-                // rejected theme is reported and skipped rather than aborting:
-                // the clock still has to draw.
-                let (registry, errors) = ThemeRegistry::from_file(&ThemeFile::load());
-                for error in errors {
-                    eprintln!("tclock: {error}");
-                }
                 clock.set_theme_registry(registry);
 
                 self.clock = Some(clock);
@@ -486,27 +488,49 @@ fn parse_theme_name(value: &str) -> Result<String, String> {
     }
 }
 
+/// The Shift+T cycle: what `widget_themes` configures, then every theme
+/// registered in theme.toml that is not already in it, then the explicitly
+/// requested theme moved to the front.
+///
+/// Registered themes join the cycle on their own so that registering a theme is
+/// the only step needed to reach it. Requiring the name in two files would make
+/// theme.toml a declaration that does nothing by itself, and the failure — a
+/// theme that exists but never appears — gives no hint about the second file.
+///
+/// `registered_themes` must arrive in a stable order; the registry sorts it,
+/// because it is backed by a hash map and cycle order cannot change per run.
 fn resolve_widget_themes(
     cli_theme: Option<&str>,
     env_theme: Option<&str>,
     configured_themes: Vec<String>,
+    registered_themes: Vec<String>,
 ) -> Vec<String> {
+    let mut themes = configured_themes;
+    for registered in registered_themes {
+        let already_listed = themes
+            .iter()
+            .any(|theme| theme.trim().eq_ignore_ascii_case(registered.trim()));
+        if !already_listed {
+            themes.push(registered);
+        }
+    }
+
     let requested = cli_theme
         .or(env_theme)
         .map(str::trim)
         .filter(|theme| !theme.is_empty());
     let Some(requested) = requested else {
-        return configured_themes;
+        return themes;
     };
 
-    let mut themes = Vec::with_capacity(configured_themes.len().max(1));
-    themes.push(requested.to_string());
-    for theme in configured_themes {
+    let mut ordered = Vec::with_capacity(themes.len() + 1);
+    ordered.push(requested.to_string());
+    for theme in themes {
         if !theme.trim().eq_ignore_ascii_case(requested) {
-            themes.push(theme);
+            ordered.push(theme);
         }
     }
-    themes
+    ordered
 }
 
 /// Accepts a color name, `#RRGGBB`, or a 256-palette index written as
@@ -841,45 +865,79 @@ mod tests {
 
     #[test]
     fn theme_precedence_reorders_widget_themes() {
+        let builtins = || {
+            vec![
+                "default".to_string(),
+                "evangelion".to_string(),
+                "nerv".to_string(),
+            ]
+        };
+
         assert_eq!(
-            resolve_widget_themes(
-                None,
-                None,
-                vec![
-                    "default".to_string(),
-                    "evangelion".to_string(),
-                    "nerv".to_string()
-                ]
-            ),
+            resolve_widget_themes(None, None, builtins(), Vec::new()),
             vec!["default", "evangelion", "nerv"]
         );
         assert_eq!(
-            resolve_widget_themes(
-                None,
-                Some("nerv"),
-                vec![
-                    "default".to_string(),
-                    "evangelion".to_string(),
-                    "nerv".to_string()
-                ]
-            ),
+            resolve_widget_themes(None, Some("nerv"), builtins(), Vec::new()),
             vec!["nerv", "default", "evangelion"]
         );
         assert_eq!(
-            resolve_widget_themes(
-                Some("default"),
-                Some("nerv"),
-                vec![
-                    "default".to_string(),
-                    "evangelion".to_string(),
-                    "nerv".to_string()
-                ]
-            ),
+            resolve_widget_themes(Some("default"), Some("nerv"), builtins(), Vec::new()),
             vec!["default", "evangelion", "nerv"]
         );
         assert_eq!(
-            resolve_widget_themes(Some("eva"), None, vec!["default".to_string()]),
+            resolve_widget_themes(Some("eva"), None, vec!["default".to_string()], Vec::new()),
             vec!["eva", "default"]
+        );
+    }
+
+    #[test]
+    fn registered_themes_join_the_cycle_after_the_configured_ones() {
+        let configured = vec!["default".to_string(), "nerv".to_string()];
+        let registered = vec!["flexoki".to_string(), "gruvbox".to_string()];
+
+        assert_eq!(
+            resolve_widget_themes(None, None, configured, registered),
+            vec!["default", "nerv", "flexoki", "gruvbox"]
+        );
+    }
+
+    #[test]
+    fn a_registered_theme_already_configured_is_not_cycled_twice() {
+        // Registering a theme that shadows a builtin already in widget_themes
+        // must not make Shift+T stop on it twice.
+        assert_eq!(
+            resolve_widget_themes(
+                None,
+                None,
+                vec!["default".to_string(), "NERV".to_string()],
+                vec!["nerv".to_string(), "flexoki".to_string()],
+            ),
+            vec!["default", "NERV", "flexoki"]
+        );
+    }
+
+    #[test]
+    fn a_registered_theme_can_be_the_requested_one() {
+        // theme.toml alone is enough to reach a theme: no widget_themes entry.
+        assert_eq!(
+            resolve_widget_themes(
+                Some("flexoki"),
+                None,
+                vec!["default".to_string()],
+                vec!["flexoki".to_string()],
+            ),
+            vec!["flexoki", "default"]
+        );
+    }
+
+    #[test]
+    fn an_empty_registry_leaves_the_configured_cycle_untouched() {
+        let configured = vec!["default".to_string(), "evangelion".to_string()];
+
+        assert_eq!(
+            resolve_widget_themes(None, None, configured.clone(), Vec::new()),
+            configured
         );
     }
 }
