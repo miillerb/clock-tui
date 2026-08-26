@@ -15,6 +15,18 @@ summarised rather than enumerated.
 
 ### Added
 
+- **Theme registry in `theme.toml`.** Themes can be registered outside the
+  binary's built-in set, found through the same XDG search as `config.toml`. A
+  registered theme overrides a built-in of the same name, so the file extends
+  and substitutes with one mechanism. A role left unset inherits the base
+  style; a bad color drops only its own theme and reports which theme and role.
+- `--list-themes`, printing built-in plus registered names. Without it a typo
+  in `theme.toml` is indistinguishable from a theme that renders like the
+  default.
+- `parse_color` accepts 256-palette indices (`colour171`, `color171`, `171`),
+  for `--color` as well as for theme roles. Previously only names and hex were
+  accepted, and the sixteen names are remapped by the client terminal's scheme,
+  so an absolute palette index was unreachable.
 - `flexoki` theme for both widget scripts, using the [Flexoki](https://stephango.com/flexoki)
   400 series in truecolor (`38;2;R;G;B`) rather than 256-palette approximations,
   since the palette is defined in hex.
