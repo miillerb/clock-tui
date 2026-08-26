@@ -117,10 +117,31 @@ theme_nerv() {
   OK="${G}◆${N}"; WA="${Y}▲${N}"; ER="${R}▣${N}"
 }
 
+theme_flexoki() {
+  # Flexoki (kepano), 400 series — the shades meant for a dark ground.
+  # Emitted as truecolor (38;2;R;G;B) rather than 256-palette approximations:
+  # Flexoki is defined in hex, and an absolute triplet is not remapped by the
+  # client terminal's scheme the way the named 0-15 colors are.
+  #
+  # Canonical Flexoki roles, no substitutions. Note that ok/error is cyan/red
+  # rather than the usual green/red, which is Flexoki's own choice here and
+  # happens to be the more legible of the two pairings. The glyphs stay the
+  # primary signal either way: color repeats what ◆ ▲ ✖ already say.
+  G=$(sgr '38;2;58;169;159')     # cyan-400   #3AA99F
+  Y=$(sgr '38;2;208;162;21')     # yellow-400 #D0A215
+  R=$(sgr '38;2;209;77;65')      # red-400    #D14D41
+  D=$(sgr '38;2;135;133;128')    # base-500   #878580
+  B=$(sgr '1;38;2;206;205;195')  # base-200   #CECDC3, bold title
+  N=$'\033[0m'
+  LBL=$(sgr '1;38;2;67;133;190') # blue-400   #4385BE, section labels
+  OK="${G}◆${N}"; WA="${Y}▲${N}"; ER="${R}✖${N}"
+}
+
 list_themes() {
   printf 'default\n'
   printf 'evangelion\n'
   printf 'nerv\n'
+  printf 'flexoki\n'
 }
 
 available_themes() { list_themes | paste -sd, - | sed 's/,/, /g'; }
@@ -130,6 +151,7 @@ apply_theme() {
     default) theme_default ;;
     evangelion) theme_evangelion ;;
     nerv) theme_nerv ;;
+    flexoki) theme_flexoki ;;
     *) die "unknown theme: $1 (available: $(available_themes))" ;;
   esac
 }
