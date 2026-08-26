@@ -104,14 +104,25 @@ fn render_centered(
         height: min(text_size.1, area.height),
     };
 
-    if header.is_some() && area.top() + 2 == text_area.top() && text_area.bottom() < area.bottom() {
+    let header_lines = header
+        .as_ref()
+        .map(|text| text.lines().count() as u16)
+        .unwrap_or(0);
+
+    if header_lines > 0
+        && area.top() + 1 + header_lines == text_area.top()
+        && text_area.bottom() < area.bottom()
+    {
         text_area.y += 1;
     }
 
     text.clone().render(text_area, buf);
 
     let render_text_center = |text: &str, top: u16, buf: &mut Buffer| {
-        let text_len = text.len() as u16;
+        // Character count, not byte length: an accented pt-BR header such as
+        // "Sábado, 1 de março de 2026" is longer in bytes than on screen, and
+        // byte length shifts it left of center by exactly the accent count.
+        let text_len = text.chars().count() as u16;
         let paragrahp = Paragraph::new(Span::from(text)).style(label_style);
 
         let para_area = Rect {
@@ -123,9 +134,14 @@ fn render_centered(
         paragrahp.render(para_area, buf);
     };
 
+    // A multi-line header stacks upward from the row just above the clock, so
+    // the single-line case lands on exactly the row it always did.
     if let Some(text) = header {
-        if area.top() + 2 <= text_area.top() {
-            render_text_center(text.as_str(), text_area.top() - 2, buf);
+        if area.top() + 1 + header_lines <= text_area.top() {
+            let first_row = text_area.top() - 1 - header_lines;
+            for (offset, line) in text.lines().enumerate() {
+                render_text_center(line, first_row + offset as u16, buf);
+            }
         }
     }
 
@@ -201,5 +217,80 @@ mod tests {
 
         let header_x = area.x + (area.width - "Header".len() as u16) / 2;
         assert_eq!(buffer[(header_x, 1)].style().fg, Some(Color::LightYellow));
+    }
+
+    fn row_text(buffer: &Buffer, area: ratatui::layout::Rect, row: u16) -> String {
+        (area.left()..area.right())
+            .map(|x| buffer[(x, row)].symbol())
+            .collect::<String>()
+            .trim_end()
+            .to_string()
+    }
+
+    #[test]
+    fn render_centered_stacks_a_multi_line_header() {
+        use crate::clock_text::font::bricks::BricksFont;
+
+        let area = ratatui::layout::Rect::new(0, 0, 40, 14);
+        let mut buffer = Buffer::empty(area);
+        let font = BricksFont::new(1);
+        let text = ClockText::new("12".to_string(), &font, Style::default());
+
+        render_centered(
+            area,
+            &mut buffer,
+            &text,
+            Some("Domingo\nAmerica/Belem".to_string()),
+            None,
+            Style::default(),
+        );
+
+        let rendered: Vec<String> = (0..area.height)
+            .map(|row| row_text(&buffer, area, row))
+            .collect();
+        let date_row = rendered
+            .iter()
+            .position(|line| line.trim() == "Domingo")
+            .expect("linha da data deveria estar na tela");
+        let tz_row = rendered
+            .iter()
+            .position(|line| line.trim() == "America/Belem")
+            .expect("linha do timezone deveria estar na tela");
+
+        // A ordem importa: o timezone fica logo abaixo da data, nao acima dela.
+        assert_eq!(tz_row, date_row + 1);
+    }
+
+    #[test]
+    fn render_centered_centers_by_char_not_byte() {
+        use crate::clock_text::font::bricks::BricksFont;
+
+        let area = ratatui::layout::Rect::new(0, 0, 40, 14);
+        let mut buffer = Buffer::empty(area);
+        let font = BricksFont::new(1);
+        let text = ClockText::new("12".to_string(), &font, Style::default());
+
+        // "Sábado, 1 de março de 2026" tem 26 caracteres e 28 bytes: centrar
+        // por len() deslocaria a linha um caractere para a esquerda.
+        let header = "Sábado, 1 de março de 2026";
+        render_centered(
+            area,
+            &mut buffer,
+            &text,
+            Some(header.to_string()),
+            None,
+            Style::default(),
+        );
+
+        assert_eq!(header.len(), 28);
+        assert_eq!(header.chars().count(), 26);
+
+        let row = (0..area.height)
+            .find(|row| row_text(&buffer, area, *row).contains("Sábado"))
+            .expect("cabecalho deveria estar na tela");
+        let line = row_text(&buffer, area, row);
+        let leading = line.chars().take_while(|c| *c == ' ').count() as u16;
+
+        assert_eq!(leading, (area.width - header.chars().count() as u16) / 2);
     }
 }

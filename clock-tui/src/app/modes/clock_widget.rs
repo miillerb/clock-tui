@@ -1289,7 +1289,7 @@ pub(crate) fn max_widgets_for_area(area: Rect) -> usize {
     }
 }
 
-pub(crate) fn clock_size_for_area(text_len: usize, area: Rect, has_header: bool) -> u16 {
+pub(crate) fn clock_size_for_area(text_len: usize, area: Rect, header_lines: u16) -> u16 {
     if text_len == 0 {
         return 1;
     }
@@ -1302,20 +1302,25 @@ pub(crate) fn clock_size_for_area(text_len: usize, area: Rect, has_header: bool)
 
     let height_budget = area
         .height
-        .saturating_sub(clock_vertical_padding(has_header)) as usize;
+        .saturating_sub(clock_vertical_padding(header_lines)) as usize;
     let height_size = height_budget / CLOCK_GLYPH_ROWS;
 
     width_size.min(height_size).max(1) as u16
 }
 
-pub(crate) fn clock_height_for_size(size: u16, has_header: bool) -> u16 {
+pub(crate) fn clock_height_for_size(size: u16, header_lines: u16) -> u16 {
     size.saturating_mul(CLOCK_GLYPH_ROWS as u16)
-        .saturating_add(clock_vertical_padding(has_header))
+        .saturating_add(clock_vertical_padding(header_lines))
 }
 
-fn clock_vertical_padding(has_header: bool) -> u16 {
-    if has_header {
-        CLOCK_HEADER_VERTICAL_PADDING
+// Two rows per extra header line, not one. render_centered centers the clock
+// inside this block, so padding is split evenly above and below it: adding a
+// single row buys only half a row above, which integer division then rounds
+// away, and the header silently falls outside the area and stops rendering.
+// The base of 4 is this same rule at header_lines = 1.
+fn clock_vertical_padding(header_lines: u16) -> u16 {
+    if header_lines > 0 {
+        CLOCK_HEADER_VERTICAL_PADDING.saturating_add(2 * (header_lines - 1))
     } else {
         CLOCK_NO_HEADER_VERTICAL_PADDING
     }
@@ -1573,10 +1578,10 @@ mod tests {
     #[test]
     fn clock_size_fits_width_and_height() {
         let area = Rect::new(0, 0, 80, 20);
-        let size = clock_size_for_area(8, area, true);
+        let size = clock_size_for_area(8, area, 1);
         let width = 8 * (CLOCK_GLYPH_COLUMNS as u16 * size + CLOCK_CHARACTER_SPACING)
             - CLOCK_CHARACTER_SPACING;
-        let height = clock_height_for_size(size, true);
+        let height = clock_height_for_size(size, 1);
 
         assert!(width <= area.width);
         assert!(height <= area.height);
@@ -1953,8 +1958,8 @@ mod tests {
     #[test]
     fn clock_size_leaves_vertical_breathing_without_header() {
         let area = Rect::new(0, 0, 500, 25);
-        let size = clock_size_for_area(8, area, false);
-        let height = clock_height_for_size(size, false);
+        let size = clock_size_for_area(8, area, 0);
+        let height = clock_height_for_size(size, 0);
 
         assert!(height <= area.height);
         assert_eq!(size, 4);
@@ -1962,7 +1967,7 @@ mod tests {
 
     #[test]
     fn clock_size_handles_tiny_areas() {
-        assert_eq!(clock_size_for_area(8, Rect::new(0, 0, 1, 1), true), 1);
+        assert_eq!(clock_size_for_area(8, Rect::new(0, 0, 1, 1), 1), 1);
     }
 
     #[test]
