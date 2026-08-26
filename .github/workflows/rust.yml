@@ -2,32 +2,76 @@ name: Rust
 
 on:
   push:
-    branches: [ "master" ]
+    branches: ["master"]
   pull_request:
-    branches: [ "master" ]
+    branches: ["master"]
 
 env:
   CARGO_TERM_COLOR: always
 
+# Lint -> Security -> Tests, as separate jobs with explicit `needs`. Ordering
+# matters beyond tidiness: a supply-chain finding should stop the pipeline
+# before the test job spends minutes proving that compromised code behaves,
+# and a formatting failure should not be discovered after an audit run.
 jobs:
-  build:
-
+  lint:
+    name: Lint
     runs-on: ubuntu-latest
-
     steps:
-    - uses: actions/checkout@v5
-    - uses: dtolnay/rust-toolchain@stable
-      with:
-        components: rustfmt, clippy
-    - name: Check formatting
-      run: cargo fmt --all --check
-    - name: Lint
-      run: cargo clippy --workspace --all-targets --locked -- -D warnings
-    - name: Build
-      run: cargo build --locked --verbose
-    - name: Run tests
-      run: cargo test --locked --verbose
-    - name: Check generated assets
-      run: |
-        cargo xtask
-        git diff --exit-code assets/gen
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Check formatting
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  security:
+    name: Security
+    runs-on: ubuntu-latest
+    needs: lint
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install audit tooling
+        run: cargo install cargo-audit cargo-deny --locked
+      # `--deny warnings` is deliberate. cargo-audit exits 0 on informational
+      # advisories by default, so an unsound-but-not-yet-CVE finding would pass
+      # silently — which is exactly how RUSTSEC-2026-0253 (use-after-free in
+      # lru) sat unnoticed in this lockfile.
+      - name: Audit dependencies
+        run: cargo audit --deny warnings
+      # Licenses, banned crates, duplicate versions and untrusted sources.
+      - name: Check supply chain
+        run: cargo deny --all-features check
+
+  tests:
+    name: Tests
+    runs-on: ubuntu-latest
+    needs: security
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --locked --verbose
+      - name: Run tests
+        run: cargo test --locked --verbose
+      - name: Check generated assets
+        run: |
+          cargo xtask
+          git diff --exit-code assets/gen
+      # The widget scripts ship in this repo and carry their own inline tests,
+      # so CI runs them too rather than trusting that bash "obviously works".
+      # --severity=warning: shellcheck exits non-zero on info-level notes too,
+      # and the SC2015 note it raises on these scripts flags a pattern that is
+      # safe where it is used. Warnings and errors still fail the job.
+      - name: Shell widget self-tests
+        run: |
+          sudo apt-get update && sudo apt-get install -y shellcheck
+          shellcheck --severity=warning examples/widgets/tclock-system-health
+          shellcheck --severity=warning examples/widgets/tclock-gh-pending
+          bash examples/widgets/tclock-gh-pending --self-test

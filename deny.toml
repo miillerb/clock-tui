@@ -1,0 +1,45 @@
+# cargo-deny — supply-chain gate for the Security stage of CI.
+#
+# cargo-audit answers "is a published advisory open against this lockfile?".
+# This file answers the questions audit does not: where did the code come from,
+# what may we ship it under, and are we carrying the same crate twice.
+
+[advisories]
+# `unmaintained` stays a warning rather than an error: an unmaintained crate is
+# a reason to plan a replacement, not a reason to break today's build. Actual
+# vulnerabilities are denied by cargo-audit --deny warnings in the same stage.
+unmaintained = "workspace"
+yanked = "deny"
+
+[licenses]
+# The binary is MIT. These are the permissive licenses compatible with shipping
+# it; anything else has to be an explicit, reviewed decision.
+# Exatamente as licencas presentes no grafo hoje. Manter a lista justa e
+# proposital: uma licenca nova entrando pela porta de uma dependencia deve
+# reprovar a CI e virar decisao revisada, nao passar por ja estar pre-aprovada.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSL-1.0",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.8
+
+[bans]
+# Duplicate major versions of one crate are a warning, not an error: the
+# transitive graph of ratatui legitimately carries a few, and denying them
+# would fail CI on a dependency's own upgrade schedule rather than on anything
+# this repo did.
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+# Everything must come from crates.io. A git or path dependency sneaking into
+# the lockfile is exactly the supply-chain change this stage exists to catch.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
