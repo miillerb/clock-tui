@@ -17,6 +17,7 @@ use ratatui::{
 };
 use regex::Regex;
 
+use self::modes::normalize_theme_name;
 use self::modes::Clock;
 use self::modes::Countdown;
 use self::modes::DurationFormat;
@@ -509,7 +510,7 @@ fn resolve_widget_themes(
     for registered in registered_themes {
         let already_listed = themes
             .iter()
-            .any(|theme| theme.trim().eq_ignore_ascii_case(registered.trim()));
+            .any(|theme| normalize_theme_name(theme) == normalize_theme_name(&registered));
         if !already_listed {
             themes.push(registered);
         }
@@ -526,7 +527,7 @@ fn resolve_widget_themes(
     let mut ordered = Vec::with_capacity(themes.len() + 1);
     ordered.push(requested.to_string());
     for theme in themes {
-        if !theme.trim().eq_ignore_ascii_case(requested) {
+        if normalize_theme_name(&theme) != normalize_theme_name(requested) {
             ordered.push(theme);
         }
     }

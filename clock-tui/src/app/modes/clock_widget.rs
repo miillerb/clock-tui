@@ -146,7 +146,10 @@ impl ThemeRegistry {
         let mut errors = Vec::new();
 
         for (name, spec) in &file.themes {
-            let name = name.trim().to_ascii_lowercase();
+            // Unicode fold, not ASCII: to_ascii_lowercase leaves "Café" and
+            // "CAFÉ" as different keys, so an accented theme name would
+            // register under one spelling and never be found under another.
+            let name = normalize_theme_name(name);
             if name.is_empty() {
                 errors.push("theme with an empty name ignored".to_string());
                 continue;
@@ -192,7 +195,7 @@ impl ThemeRegistry {
     }
 
     fn get(&self, name: &str) -> Option<&RegisteredTheme> {
-        self.themes.get(name.trim().to_ascii_lowercase().as_str())
+        self.themes.get(normalize_theme_name(name).as_str())
     }
 
     /// Names registered in theme.toml, sorted. Sorted rather than in file
@@ -220,6 +223,15 @@ impl ThemeRegistry {
 
 pub(crate) const BUILTIN_THEMES: [&str; 3] = ["default", "evangelion", "nerv"];
 
+/// The canonical form of a theme name: trimmed and Unicode-lowercased.
+///
+/// Every comparison of theme names goes through here so that registration,
+/// lookup and cycle deduplication cannot disagree about whether two spellings
+/// are the same theme.
+pub(crate) fn normalize_theme_name(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
 impl ClockTheme {
     /// Registered themes take precedence over built-ins of the same name.
     pub(crate) fn resolve(name: &str, base_style: Style, registry: &ThemeRegistry) -> Self {
@@ -230,7 +242,7 @@ impl ClockTheme {
     }
 
     pub(crate) fn named(name: &str, base_style: Style) -> Self {
-        match name.trim().to_ascii_lowercase().as_str() {
+        match normalize_theme_name(name).as_str() {
             "evangelion" => Self::evangelion(base_style),
             "nerv" => Self::nerv(base_style),
             _ => Self::default_theme(base_style),
@@ -2376,6 +2388,57 @@ mod theme_registry_tests {
             registry.known_names(),
             vec!["default", "evangelion", "flexoki", "nerv"]
         );
+    }
+
+    #[test]
+    fn accented_theme_names_fold_case_like_ascii_ones() {
+        // to_ascii_lowercase would key this as "café" and look it up as
+        // "cafÉ", so the theme would register and then never be found.
+        let (registry, errors) = registry(
+            r##"
+            # Bare TOML keys are ASCII-only, so an accented name must be quoted.
+            [themes."Café"]
+            clock = "#4385BE"
+            "##,
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+
+        for name in ["café", "CAFÉ", "Café", "  cAfÉ  "] {
+            assert_eq!(
+                ClockTheme::resolve(name, Style::default(), &registry)
+                    .clock_style
+                    .fg,
+                Some(Color::Rgb(0x43, 0x85, 0xBE)),
+                "{name} should resolve to the registered theme"
+            );
+        }
+    }
+
+    #[test]
+    fn registered_names_are_sorted_not_hash_ordered() {
+        // The registry is backed by a HashMap, whose iteration order varies per
+        // run. Unsorted, the Shift+T cycle would reorder itself between runs.
+        let (registry, _) = registry(
+            r##"
+            [themes.zulu]
+            clock = "#4385BE"
+
+            [themes.alpha]
+            clock = "#4385BE"
+
+            [themes.mike]
+            clock = "#4385BE"
+
+            [themes.bravo]
+            clock = "#4385BE"
+            "##,
+        );
+
+        let names = registry.registered_names();
+        assert_eq!(names, vec!["alpha", "bravo", "mike", "zulu"]);
+
+        // Stable across repeated calls on the same registry, too.
+        assert_eq!(registry.registered_names(), names);
     }
 
     #[test]
