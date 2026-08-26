@@ -17,6 +17,8 @@
 
 ## Generated assets
 - `cargo xtask` regenerates shell completions and the `tclock.1` manpage into `assets/gen` using the clap `App` definition. CI fails if `cargo xtask` changes `assets/gen`, so rerun it after changing CLI flags/subcommands/help text.
+- `assets/gen` is tracked, which is what makes that check able to fail at all — it used to be in `.gitignore`, so `git diff --exit-code assets/gen` was always empty and the step passed unconditionally. Do not re-add it to `.gitignore`. Output is deterministic (no dates, no absolute paths), so tracking it does not produce spurious diffs.
+- The release tarball ships these files as `completions/` and `man/`, taken from the tracked checkout rather than regenerated in the release job: the aarch64 job cross-compiles and cannot run `xtask`. `packaging/aur/PKGBUILD-bin` installs them into the per-shell directories Arch expects; Elvish and PowerShell have no vendor directory there and ship under `/usr/share/doc/`.
 
 ## Release / packaging
 - `.github/workflows/release.yml` builds `tclock` release tarballs for `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`, creates a GitHub Release on `v*` tags, and publishes `clock-tui-bin` to AUR when `AUR_SSH_KEY` is configured.

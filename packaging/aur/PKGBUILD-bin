@@ -27,4 +27,17 @@ package() {
     install -Dm0644 -t "$pkgdir/usr/share/doc/$_pkgname/" "docs/widget-themes.md"
     install -Dm0644 -t "$pkgdir/usr/share/doc/$_pkgname/" "docs/theme-registry.md"
     install -Dm0644 LICENSE "$pkgdir/usr/share/licenses/$_pkgname/LICENSE"
+
+    install -Dm0644 "man/tclock.1" "$pkgdir/usr/share/man/man1/tclock.1"
+
+    # Each shell wants its own directory and its own file name; bash-completion
+    # in particular loads by command name, not by the file's original name.
+    install -Dm0644 "completions/tclock.bash" "$pkgdir/usr/share/bash-completion/completions/tclock"
+    install -Dm0644 "completions/_tclock"     "$pkgdir/usr/share/zsh/site-functions/_tclock"
+    install -Dm0644 "completions/tclock.fish" "$pkgdir/usr/share/fish/vendor_completions.d/tclock.fish"
+
+    # Elvish and PowerShell have no vendor directory on Arch, so these ship as
+    # docs for anyone who wants to source them by hand.
+    install -Dm0644 -t "$pkgdir/usr/share/doc/$_pkgname/completions/" "completions/tclock.elv"
+    install -Dm0644 -t "$pkgdir/usr/share/doc/$_pkgname/completions/" "completions/_tclock.ps1"
 }

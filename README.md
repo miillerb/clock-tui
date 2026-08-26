@@ -28,6 +28,20 @@ Prebuilt Linux binaries are published for `x86_64` and `aarch64`:
 
 Download the tarball for your architecture and put `tclock` somewhere in your `PATH`.
 
+The tarball also carries a `man/` and a `completions/` directory. The AUR package installs both for you; a manual install can place them by hand:
+
+```shell
+# manpage: `man tclock`
+install -Dm0644 man/tclock.1 ~/.local/share/man/man1/tclock.1
+
+# tab completion, one of these depending on your shell
+install -Dm0644 completions/tclock.bash ~/.local/share/bash-completion/completions/tclock
+install -Dm0644 completions/_tclock     ~/.local/share/zsh/site-functions/_tclock
+install -Dm0644 completions/tclock.fish ~/.config/fish/completions/tclock.fish
+```
+
+`completions/` also holds `tclock.elv` and `_tclock.ps1` for Elvish and PowerShell. For zsh, `~/.local/share/zsh/site-functions` has to be on your `fpath`.
+
 ### Build from source
 
 To install this fork directly from GitHub:

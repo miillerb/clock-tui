@@ -93,7 +93,19 @@ jobs:
           install -Dm0644 README.md "$STAGE/README.md"
           install -Dm0644 docs/widget-themes.md "$STAGE/docs/widget-themes.md"
           install -Dm0644 docs/theme-registry.md "$STAGE/docs/theme-registry.md"
-          tar czf ${{ matrix.artifact }}.tar.gz -C "$STAGE" tclock tclock-system-health LICENSE README.md docs/widget-themes.md docs/theme-registry.md
+          # Shipped from the tracked checkout rather than regenerated here: the
+          # Lint job already fails on drift, so what is committed is current,
+          # and the cross-compiled aarch64 job cannot run xtask anyway.
+          install -Dm0644 assets/gen/tclock.bash "$STAGE/completions/tclock.bash"
+          install -Dm0644 assets/gen/_tclock "$STAGE/completions/_tclock"
+          install -Dm0644 assets/gen/tclock.fish "$STAGE/completions/tclock.fish"
+          install -Dm0644 assets/gen/tclock.elv "$STAGE/completions/tclock.elv"
+          install -Dm0644 assets/gen/_tclock.ps1 "$STAGE/completions/_tclock.ps1"
+          install -Dm0644 assets/gen/tclock.1 "$STAGE/man/tclock.1"
+          tar czf ${{ matrix.artifact }}.tar.gz -C "$STAGE" \
+            tclock tclock-system-health LICENSE README.md \
+            docs/widget-themes.md docs/theme-registry.md \
+            completions man
           rm -rf "$STAGE"
 
       - name: Compute SHA256
