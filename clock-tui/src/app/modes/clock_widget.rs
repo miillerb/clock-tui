@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     io::Read,
     path::Path,
     process::{Child, Command, Stdio},
@@ -20,9 +21,10 @@ use ratatui::{
     widgets::{Block, Clear, Paragraph, Widget, Wrap},
 };
 
+use crate::app::parse_color;
 use crate::config::{
-    ClockWidgetConfig, ClockWidgetPopupActionConfig, WidgetPosition, DEFAULT_WIDGET_REFRESH_SECS,
-    DEFAULT_WIDGET_TIMEOUT_SECS,
+    ClockWidgetConfig, ClockWidgetPopupActionConfig, ThemeFile, WidgetPosition,
+    DEFAULT_WIDGET_REFRESH_SECS, DEFAULT_WIDGET_TIMEOUT_SECS,
 };
 
 const DEFAULT_REFRESH: Duration = Duration::from_secs(DEFAULT_WIDGET_REFRESH_SECS);
@@ -65,6 +67,7 @@ pub(crate) struct ClockWidgets {
     active_widget: Option<usize>,
     themes: Vec<String>,
     theme_index: usize,
+    theme_registry: ThemeRegistry,
     groups: Vec<String>,
     group_index: usize,
     popup_tx: Sender<PopupMessage>,
@@ -84,7 +87,139 @@ pub(crate) struct ClockTheme {
     pub(crate) widget_marker_style: Style,
 }
 
+/// Themes registered in `theme.toml`, keyed by lowercased name.
+///
+/// A registered theme wins over a built-in of the same name, which is what
+/// makes the file useful for overriding as well as extending. Names the
+/// registry does not know fall through to the built-in match.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ThemeRegistry {
+    themes: HashMap<String, RegisteredTheme>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct RegisteredTheme {
+    clock: Option<Color>,
+    text: Option<Color>,
+    widget: Option<Color>,
+    title: Option<Color>,
+    marker: Option<Color>,
+    bold_clock: bool,
+    bold_title: bool,
+    bold_marker: bool,
+}
+
+impl RegisteredTheme {
+    fn to_theme(self, base_style: Style) -> ClockTheme {
+        // A role left unset inherits base_style rather than defaulting to some
+        // color of ours: that is what lets a theme restyle only the digits.
+        let paint = |color: Option<Color>, bold: bool| {
+            let style = match color {
+                Some(color) => base_style.fg(color),
+                None => base_style,
+            };
+            if bold {
+                style
+                    .add_modifier(Modifier::BOLD)
+                    .remove_modifier(Modifier::DIM)
+            } else {
+                style
+            }
+        };
+
+        ClockTheme {
+            clock_style: paint(self.clock, self.bold_clock),
+            text_style: paint(self.text, false),
+            widget_style: paint(self.widget, false),
+            widget_title_style: paint(self.title, self.bold_title),
+            widget_marker_style: paint(self.marker, self.bold_marker),
+        }
+    }
+}
+
+impl ThemeRegistry {
+    /// Returns the registry plus one message per rejected theme. A bad color
+    /// drops only its own theme: one typo must not cost the user every other
+    /// theme in the file.
+    pub(crate) fn from_file(file: &ThemeFile) -> (Self, Vec<String>) {
+        let mut themes = HashMap::new();
+        let mut errors = Vec::new();
+
+        for (name, spec) in &file.themes {
+            let name = name.trim().to_ascii_lowercase();
+            if name.is_empty() {
+                errors.push("theme with an empty name ignored".to_string());
+                continue;
+            }
+
+            let mut resolve = |role: &str, value: &Option<String>| match value {
+                Some(value) => match parse_color(value) {
+                    Ok(color) => Some(Some(color)),
+                    Err(error) => {
+                        errors.push(format!("theme '{name}': {role}: {error}"));
+                        None
+                    }
+                },
+                None => Some(None),
+            };
+
+            let roles = (
+                resolve("clock", &spec.clock),
+                resolve("text", &spec.text),
+                resolve("widget", &spec.widget),
+                resolve("title", &spec.title),
+                resolve("marker", &spec.marker),
+            );
+
+            if let (Some(clock), Some(text), Some(widget), Some(title), Some(marker)) = roles {
+                themes.insert(
+                    name,
+                    RegisteredTheme {
+                        clock,
+                        text,
+                        widget,
+                        title,
+                        marker,
+                        bold_clock: spec.bold_clock,
+                        bold_title: spec.bold_title,
+                        bold_marker: spec.bold_marker,
+                    },
+                );
+            }
+        }
+
+        (Self { themes }, errors)
+    }
+
+    fn get(&self, name: &str) -> Option<&RegisteredTheme> {
+        self.themes.get(name.trim().to_ascii_lowercase().as_str())
+    }
+
+    /// Every theme name this binary can render, built-ins plus registered,
+    /// sorted and deduplicated.
+    pub(crate) fn known_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = BUILTIN_THEMES
+            .iter()
+            .map(|name| name.to_string())
+            .chain(self.themes.keys().cloned())
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+}
+
+pub(crate) const BUILTIN_THEMES: [&str; 3] = ["default", "evangelion", "nerv"];
+
 impl ClockTheme {
+    /// Registered themes take precedence over built-ins of the same name.
+    pub(crate) fn resolve(name: &str, base_style: Style, registry: &ThemeRegistry) -> Self {
+        match registry.get(name) {
+            Some(theme) => theme.to_theme(base_style),
+            None => Self::named(name, base_style),
+        }
+    }
+
     pub(crate) fn named(name: &str, base_style: Style) -> Self {
         match name.trim().to_ascii_lowercase().as_str() {
             "evangelion" => Self::evangelion(base_style),
@@ -240,6 +375,7 @@ impl ClockWidgets {
             active_widget: None,
             themes,
             theme_index: 0,
+            theme_registry: ThemeRegistry::default(),
             groups,
             group_index: 0,
             popup_tx,
@@ -393,8 +529,12 @@ impl ClockWidgets {
             .unwrap_or("default")
     }
 
+    pub(crate) fn set_theme_registry(&mut self, registry: ThemeRegistry) {
+        self.theme_registry = registry;
+    }
+
     pub(crate) fn current_clock_theme(&self, base_style: Style) -> ClockTheme {
-        ClockTheme::named(self.current_theme(), base_style)
+        ClockTheme::resolve(self.current_theme(), base_style, &self.theme_registry)
     }
 
     #[cfg(test)]
@@ -2076,5 +2216,172 @@ mod tests {
             .style
             .add_modifier
             .contains(Modifier::ITALIC | Modifier::UNDERLINED | Modifier::CROSSED_OUT));
+    }
+}
+
+#[cfg(test)]
+mod theme_registry_tests {
+    use super::*;
+    use crate::config::ThemeFile;
+
+    fn registry(toml: &str) -> (ThemeRegistry, Vec<String>) {
+        let file: ThemeFile = toml::from_str(toml).expect("theme.toml should parse");
+        ThemeRegistry::from_file(&file)
+    }
+
+    #[test]
+    fn registered_theme_supplies_every_role() {
+        let (registry, errors) = registry(
+            r##"
+            [themes.flexoki]
+            clock = "#4385BE"
+            text = "#878580"
+            widget = "#CECDC3"
+            title = "#CECDC3"
+            marker = "#3AA99F"
+            "##,
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+
+        let theme = ClockTheme::resolve("flexoki", Style::default(), &registry);
+
+        assert_eq!(theme.clock_style.fg, Some(Color::Rgb(0x43, 0x85, 0xBE)));
+        assert_eq!(theme.text_style.fg, Some(Color::Rgb(0x87, 0x85, 0x80)));
+        assert_eq!(theme.widget_style.fg, Some(Color::Rgb(0xCE, 0xCD, 0xC3)));
+        assert_eq!(
+            theme.widget_marker_style.fg,
+            Some(Color::Rgb(0x3A, 0xA9, 0x9F))
+        );
+    }
+
+    #[test]
+    fn registered_theme_accepts_palette_indices() {
+        let (registry, errors) = registry(
+            r##"
+            [themes.indexed]
+            clock = "colour171"
+            text = "color208"
+            widget = "103"
+            "##,
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+
+        let theme = ClockTheme::resolve("indexed", Style::default(), &registry);
+
+        assert_eq!(theme.clock_style.fg, Some(Color::Indexed(171)));
+        assert_eq!(theme.text_style.fg, Some(Color::Indexed(208)));
+        assert_eq!(theme.widget_style.fg, Some(Color::Indexed(103)));
+    }
+
+    #[test]
+    fn omitted_roles_inherit_the_base_style() {
+        let (registry, _) = registry(
+            r##"
+            [themes.clockonly]
+            clock = "#4385BE"
+            "##,
+        );
+        let base = Style::default().fg(Color::Indexed(42));
+
+        let theme = ClockTheme::resolve("clockonly", base, &registry);
+
+        assert_eq!(theme.clock_style.fg, Some(Color::Rgb(0x43, 0x85, 0xBE)));
+        assert_eq!(theme.text_style.fg, Some(Color::Indexed(42)));
+        assert_eq!(theme.widget_style.fg, Some(Color::Indexed(42)));
+    }
+
+    #[test]
+    fn registered_theme_overrides_a_builtin_of_the_same_name() {
+        let (registry, _) = registry(
+            r##"
+            [themes.nerv]
+            clock = "#000001"
+            "##,
+        );
+
+        let overridden = ClockTheme::resolve("nerv", Style::default(), &registry);
+        let builtin = ClockTheme::named("nerv", Style::default());
+
+        assert_eq!(overridden.clock_style.fg, Some(Color::Rgb(0, 0, 1)));
+        assert_eq!(builtin.clock_style.fg, Some(Color::Indexed(196)));
+    }
+
+    #[test]
+    fn theme_names_are_case_insensitive() {
+        let (registry, _) = registry(
+            r##"
+            [themes.Flexoki]
+            clock = "#4385BE"
+            "##,
+        );
+
+        for name in ["flexoki", "FLEXOKI", "  Flexoki  "] {
+            let theme = ClockTheme::resolve(name, Style::default(), &registry);
+            assert_eq!(
+                theme.clock_style.fg,
+                Some(Color::Rgb(0x43, 0x85, 0xBE)),
+                "{name} should resolve to the registered theme"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bad_color_drops_only_its_own_theme() {
+        let (registry, errors) = registry(
+            r##"
+            [themes.broken]
+            clock = "#nothex"
+
+            [themes.good]
+            clock = "#4385BE"
+            "##,
+        );
+
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("broken"), "{errors:?}");
+        // The healthy theme survives; the broken one falls back to the builtin
+        // match, which yields the default theme.
+        assert_eq!(
+            ClockTheme::resolve("good", Style::default(), &registry)
+                .clock_style
+                .fg,
+            Some(Color::Rgb(0x43, 0x85, 0xBE))
+        );
+        assert!(!registry.known_names().contains(&"broken".to_string()));
+    }
+
+    #[test]
+    fn known_names_merges_builtins_with_registered_themes() {
+        let (registry, _) = registry(
+            r##"
+            [themes.flexoki]
+            clock = "#4385BE"
+
+            [themes.nerv]
+            clock = "#4385BE"
+            "##,
+        );
+
+        // nerv is both builtin and registered, and must appear once.
+        assert_eq!(
+            registry.known_names(),
+            vec!["default", "evangelion", "flexoki", "nerv"]
+        );
+    }
+
+    #[test]
+    fn an_empty_registry_leaves_builtins_untouched() {
+        let registry = ThemeRegistry::default();
+
+        assert_eq!(
+            registry.known_names(),
+            vec!["default", "evangelion", "nerv"]
+        );
+        assert_eq!(
+            ClockTheme::resolve("nerv", Style::default(), &registry)
+                .clock_style
+                .fg,
+            ClockTheme::named("nerv", Style::default()).clock_style.fg
+        );
     }
 }

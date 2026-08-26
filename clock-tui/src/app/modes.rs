@@ -12,6 +12,7 @@ use std::time::Instant;
 use crate::clock_text::ClockText;
 use chrono::Duration;
 pub(crate) use clock::Clock;
+pub(crate) use clock_widget::ThemeRegistry;
 pub(crate) use countdown::Countdown;
 pub(crate) use pause::Pause;
 use ratatui::{

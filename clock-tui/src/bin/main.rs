@@ -47,6 +47,19 @@ fn main() -> Result<(), Box<dyn Error>> {
     // Must be done first so `--help` isn't printed to the alternate screen.
     let mut app = App::parse();
 
+    // Answered before the alternate screen is entered, so the output survives
+    // on the user's scrollback like any other CLI query.
+    if app.list_themes {
+        let (names, errors) = clock_tui::app::list_theme_names();
+        for error in &errors {
+            eprintln!("tclock: {error}");
+        }
+        for name in names {
+            println!("{name}");
+        }
+        return Ok(());
+    }
+
     // Setup terminal. The guard restores raw mode / alternate screen on early errors.
     let terminal_session = TerminalSession::enter()?;
     let backend = CrosstermBackend::new(io::stdout());

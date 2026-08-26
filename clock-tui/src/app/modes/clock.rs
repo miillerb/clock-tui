@@ -9,7 +9,9 @@ use ratatui::{
     style::Style,
 };
 
-use super::clock_widget::{clock_height_for_size, clock_size_for_area, ClockTheme, ClockWidgets};
+use super::clock_widget::{
+    clock_height_for_size, clock_size_for_area, ClockTheme, ClockWidgets, ThemeRegistry,
+};
 use super::render_centered;
 
 pub(crate) struct Clock {
@@ -92,6 +94,10 @@ impl Clock {
 
     pub(crate) fn has_widget_popup_open(&self) -> bool {
         self.widgets.has_popup_open()
+    }
+
+    pub(crate) fn set_theme_registry(&mut self, registry: ThemeRegistry) {
+        self.widgets.set_theme_registry(registry);
     }
 
     pub(crate) fn current_theme(&self) -> ClockTheme {

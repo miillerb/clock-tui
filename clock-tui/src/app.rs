@@ -22,6 +22,7 @@ use self::modes::Countdown;
 use self::modes::DurationFormat;
 use self::modes::Pause;
 use self::modes::Stopwatch;
+use self::modes::ThemeRegistry;
 use self::modes::Timer;
 
 pub mod modes;
@@ -100,7 +101,7 @@ pub enum Mode {
     },
 }
 
-use crate::config::{Config, TimerConfig};
+use crate::config::{Config, ThemeFile, TimerConfig};
 
 const DEFAULT_CLOCK_SIZE: u16 = 1;
 const DEFAULT_TIMER_WORK_MINUTES: i64 = 25;
@@ -121,9 +122,13 @@ pub struct App {
     #[arg(short, long, value_parser = parse_size)]
     pub size: Option<u16>,
 
-    /// Initial clock/widget theme, for example "default", "evangelion", or "nerv". Falls back to TCLOCK_WIDGET_THEME, then config.
+    /// Initial clock/widget theme, for example "default", "evangelion", or "nerv", plus anything registered in theme.toml. Falls back to TCLOCK_WIDGET_THEME, then config.
     #[arg(long, value_parser = parse_theme_name)]
     pub theme: Option<String>,
+
+    /// Print every theme name this binary can render, built-in and registered, then exit.
+    #[arg(long, action)]
+    pub list_themes: bool,
 
     #[arg(skip)]
     clock: Option<Clock>,
@@ -233,7 +238,7 @@ impl App {
                         .map(|c| c.widget_themes.clone())
                         .unwrap_or_default(),
                 );
-                self.clock = Some(Clock::new(
+                let mut clock = Clock::new(
                     size,
                     style,
                     !no_date && clock_config.map(|c| c.show_date).unwrap_or(true),
@@ -242,7 +247,18 @@ impl App {
                     timezone.or_else(|| clock_config.and_then(|c| c.timezone)),
                     clock_config.map(|c| c.widgets.clone()).unwrap_or_default(),
                     widget_themes,
-                ));
+                );
+
+                // Themes registered in theme.toml, on top of the built-ins. A
+                // rejected theme is reported and skipped rather than aborting:
+                // the clock still has to draw.
+                let (registry, errors) = ThemeRegistry::from_file(&ThemeFile::load());
+                for error in errors {
+                    eprintln!("tclock: {error}");
+                }
+                clock.set_theme_registry(registry);
+
+                self.clock = Some(clock);
             }
             Mode::Timer {
                 durations,
@@ -493,9 +509,30 @@ fn resolve_widget_themes(
     themes
 }
 
-fn parse_color(s: &str) -> Result<Color, String> {
+/// Accepts a color name, `#RRGGBB`, or a 256-palette index written as
+/// `colour171`, `color171` or a bare `171`.
+///
+/// The indexed forms exist because the sixteen named colors are remapped by
+/// the client terminal's scheme: the same `blue` that is legible under one
+/// scheme can land a few points from the background under another, and nothing
+/// here can tell which case it is in. An index or a hex triplet is absolute.
+pub(crate) fn parse_color(s: &str) -> Result<Color, String> {
     let s = s.to_lowercase();
-    match s.as_str() {
+    let s = s.trim();
+
+    if let Some(index) = s
+        .strip_prefix("colour")
+        .or_else(|| s.strip_prefix("color"))
+        .or(Some(s))
+        .filter(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return index
+            .parse::<u8>()
+            .map(Color::Indexed)
+            .map_err(|_| format!("Invalid palette index: {s} (valid range is 0-255)"));
+    }
+
+    match s {
         "black" => Ok(Color::Black),
         "red" => Ok(Color::Red),
         "green" => Ok(Color::Green),
@@ -575,6 +612,17 @@ fn parse_timezone(s: &str) -> Result<Tz, String> {
     s.parse::<Tz>().map_err(|error| error.to_string())
 }
 
+/// Every theme name tclock can render, built-in plus registered in theme.toml,
+/// with the file's own parse errors surfaced rather than silently dropped.
+///
+/// A registry that lives in a file the binary reads at startup needs a way to
+/// answer "did my theme register?" — without it, a typo in theme.toml is
+/// indistinguishable from a theme that renders exactly like the default.
+pub fn list_theme_names() -> (Vec<String>, Vec<String>) {
+    let (registry, errors) = ThemeRegistry::from_file(&ThemeFile::load());
+    (registry.known_names(), errors)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -620,6 +668,16 @@ mod tests {
     fn parse_color_accepts_names_and_hex_values() {
         assert_eq!(parse_color("LightCyan"), Ok(Color::LightCyan));
         assert_eq!(parse_color("#e63946"), Ok(Color::Rgb(230, 57, 70)));
+        assert_eq!(parse_color("colour171"), Ok(Color::Indexed(171)));
+        assert_eq!(parse_color("color171"), Ok(Color::Indexed(171)));
+        assert_eq!(parse_color("171"), Ok(Color::Indexed(171)));
+        assert_eq!(parse_color("COLOUR0"), Ok(Color::Indexed(0)));
+        assert_eq!(parse_color("255"), Ok(Color::Indexed(255)));
+        // 256 is out of the palette, and must not silently wrap to 0.
+        assert!(parse_color("256").is_err());
+        assert!(parse_color("colour999").is_err());
+        // Names still win over the numeric path.
+        assert_eq!(parse_color("red"), Ok(Color::Red));
         assert!(parse_color("#xyzxyz").is_err());
     }
 
@@ -665,6 +723,7 @@ mod tests {
             color: None,
             size: None,
             theme: None,
+            list_themes: false,
             clock: Some(clock),
             timer: None,
             stopwatch: None,
@@ -711,6 +770,7 @@ mod tests {
             color: None,
             size: None,
             theme: None,
+            list_themes: false,
             clock: Some(clock),
             timer: None,
             stopwatch: None,
@@ -765,6 +825,7 @@ mod tests {
             color: None,
             size: None,
             theme: None,
+            list_themes: false,
             clock: Some(clock),
             timer: None,
             stopwatch: None,

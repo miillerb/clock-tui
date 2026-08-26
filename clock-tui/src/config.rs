@@ -241,31 +241,129 @@ fn default_widget_themes() -> Vec<String> {
         .collect()
 }
 
+const CONFIG_FILE_NAME: &str = "config.toml";
+const THEME_FILE_NAME: &str = "theme.toml";
+
+/// Candidate locations for one of tclock's files, highest priority first.
+/// Shared by config.toml and theme.toml so a user who moved one never has to
+/// discover that the other looks somewhere else.
+fn tclock_paths_from_dirs(
+    xdg_config_home: Option<PathBuf>,
+    home_dir: Option<PathBuf>,
+    native_config_dir: Option<PathBuf>,
+    file_name: &str,
+) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(xdg) = xdg_config_home.filter(|path| path.is_absolute()) {
+        dirs.push(xdg);
+    }
+    if let Some(home) = home_dir {
+        dirs.push(home.join(".config"));
+    }
+    if let Some(native) = native_config_dir {
+        dirs.push(native);
+    }
+
+    let mut paths = Vec::new();
+    for dir in dirs {
+        let path = dir.join("tclock").join(file_name);
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    paths
+}
+
+/// A theme registered in `theme.toml`, outside the binary's built-in set.
+///
+/// Every field is a color string accepted by the same parser as `--color`:
+/// a name, `#RRGGBB`, or a 256-palette index (`colour171`, `color171`, `171`).
+/// Omitted fields inherit the base style, so a theme can restyle only the
+/// clock and leave widget chrome alone.
+#[derive(Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ThemeSpec {
+    #[serde(default)]
+    pub clock: Option<String>,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub widget: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub marker: Option<String>,
+    /// Built-in themes render title and marker bold; registered themes match
+    /// that by default so they sit in the same visual language.
+    #[serde(default = "default_true")]
+    pub bold_title: bool,
+    #[serde(default = "default_true")]
+    pub bold_marker: bool,
+    /// Bold clock digits. Off by default: the built-in `default` theme leaves
+    /// them at the base weight, and that is the shape a new theme starts from.
+    #[serde(default)]
+    pub bold_clock: bool,
+}
+
+#[derive(Deserialize, Debug, Clone, Default)]
+pub struct ThemeFile {
+    #[serde(default)]
+    pub themes: std::collections::HashMap<String, ThemeSpec>,
+}
+
+impl ThemeFile {
+    fn theme_paths_from_dirs(
+        xdg_config_home: Option<PathBuf>,
+        home_dir: Option<PathBuf>,
+        native_config_dir: Option<PathBuf>,
+    ) -> Vec<PathBuf> {
+        tclock_paths_from_dirs(
+            xdg_config_home,
+            home_dir,
+            native_config_dir,
+            THEME_FILE_NAME,
+        )
+    }
+
+    pub fn theme_paths() -> Vec<PathBuf> {
+        Self::theme_paths_from_dirs(
+            std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
+            dirs::home_dir(),
+            dirs::config_dir(),
+        )
+    }
+
+    /// Missing theme.toml is not an error: the built-in themes are the whole
+    /// registry until a user chooses to extend it.
+    pub fn load() -> Self {
+        Self::theme_paths()
+            .into_iter()
+            .find(|path| path.exists())
+            .and_then(|path| Self::load_from_path(path).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn load_from_path(path: impl AsRef<Path>) -> Result<Self, String> {
+        let path = path.as_ref();
+        let content = std::fs::read_to_string(path)
+            .map_err(|error| format!("failed to read {}: {error}", path.display()))?;
+        toml::from_str(&content)
+            .map_err(|error| format!("failed to parse {}: {error}", path.display()))
+    }
+}
+
 impl Config {
     fn config_paths_from_dirs(
         xdg_config_home: Option<PathBuf>,
         home_dir: Option<PathBuf>,
         native_config_dir: Option<PathBuf>,
     ) -> Vec<PathBuf> {
-        let mut dirs = Vec::new();
-        if let Some(xdg) = xdg_config_home.filter(|path| path.is_absolute()) {
-            dirs.push(xdg);
-        }
-        if let Some(home) = home_dir {
-            dirs.push(home.join(".config"));
-        }
-        if let Some(native) = native_config_dir {
-            dirs.push(native);
-        }
-
-        let mut paths = Vec::new();
-        for dir in dirs {
-            let path = dir.join("tclock").join("config.toml");
-            if !paths.contains(&path) {
-                paths.push(path);
-            }
-        }
-        paths
+        tclock_paths_from_dirs(
+            xdg_config_home,
+            home_dir,
+            native_config_dir,
+            CONFIG_FILE_NAME,
+        )
     }
 
     /// Ordered list of locations to look for the config file, highest priority
@@ -445,5 +543,67 @@ mod tests {
                 native.join("tclock").join("config.toml"),
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod theme_file_tests {
+    use super::*;
+
+    #[test]
+    fn theme_paths_mirror_config_paths_with_a_different_file_name() {
+        let root = std::env::current_dir().unwrap();
+        let xdg = root.join("xdg");
+        let home = root.join("home");
+
+        let config_paths =
+            Config::config_paths_from_dirs(Some(xdg.clone()), Some(home.clone()), None);
+        let theme_paths =
+            ThemeFile::theme_paths_from_dirs(Some(xdg.clone()), Some(home.clone()), None);
+
+        // Same directories, same order, same dedup: only the file name differs.
+        assert_eq!(config_paths.len(), theme_paths.len());
+        for (config, theme) in config_paths.iter().zip(&theme_paths) {
+            assert_eq!(config.parent(), theme.parent());
+            assert_eq!(config.file_name().unwrap(), "config.toml");
+            assert_eq!(theme.file_name().unwrap(), "theme.toml");
+        }
+    }
+
+    #[test]
+    fn theme_spec_defaults_bold_title_and_marker_but_not_clock() {
+        let file: ThemeFile = toml::from_str(
+            r##"
+            [themes.minimal]
+            clock = "#4385BE"
+            "##,
+        )
+        .unwrap();
+
+        let spec = &file.themes["minimal"];
+        assert!(spec.bold_title);
+        assert!(spec.bold_marker);
+        assert!(!spec.bold_clock);
+        assert_eq!(spec.text, None);
+    }
+
+    #[test]
+    fn unknown_theme_fields_are_rejected() {
+        // deny_unknown_fields turns a typo into an error instead of a role that
+        // silently never applies.
+        let result: Result<ThemeFile, _> = toml::from_str(
+            r##"
+            [themes.typo]
+            clocks = "#4385BE"
+            "##,
+        );
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn an_empty_theme_file_parses_to_an_empty_registry() {
+        let file: ThemeFile = toml::from_str("").unwrap();
+        assert!(file.themes.is_empty());
     }
 }
