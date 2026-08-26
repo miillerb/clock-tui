@@ -1,0 +1,297 @@
+#!/usr/bin/env bash
+# tclock-ai-usage — AI plan and credit usage as a tclock widget.
+#
+# Wraps `ai-usagebar` (https://github.com/akitaonrails/ai-usagebar), which is
+# built for Waybar and emits JSON carrying Pango markup. Neither travels: a
+# tclock widget wants plain text with ANSI on stdout. This script converts.
+#
+# Compact mode is one line per vendor. --details prints ai-usagebar's own
+# tooltip box, which is already a full panel, and suits a popup action.
+#
+# Severity comes from ai-usagebar's `class` field rather than from thresholds
+# reinvented here, so the two stay in agreement about what "critical" means.
+# Colour never carries severity alone — the percentage is always printed, and
+# a marker glyph changes with it — because a red/green scale is unreadable for
+# a red-green colour deficiency and red loses luminance besides.
+#
+# Run `tclock-ai-usage --self-test` for the inline unit tests (no network).
+
+set -euo pipefail
+
+readonly DEFAULT_VENDORS="anthropic"
+readonly DEFAULT_WIDTH=46
+
+# Role -> SGR color parameters: TITLE ACCENT MUTED ALERT OK
+theme_roles() {
+	case "${1,,}" in
+	evangelion) echo "38;5;99 38;5;171 38;5;103 38;5;208 38;5;118" ;;
+	nerv) echo "38;5;214 38;5;172 38;5;242 38;5;196 38;5;48" ;;
+	flexoki) echo "38;2;206;205;195 38;2;67;133;190 38;2;135;133;128 38;2;218;112;44 38;2;58;169;159" ;;
+	*) echo "38;5;252 38;5;39 38;5;245 38;5;214 38;5;42" ;;
+	esac
+}
+
+resolve_theme() {
+	local -r explicit="$1"
+	if [[ -n $explicit ]]; then
+		printf '%s' "$explicit"
+	elif [[ -n ${TCLOCK_AI_USAGE_THEME:-} ]]; then
+		printf '%s' "$TCLOCK_AI_USAGE_THEME"
+	elif [[ -n ${TCLOCK_WIDGET_THEME:-} ]]; then
+		printf '%s' "$TCLOCK_WIDGET_THEME"
+	else
+		printf 'default'
+	fi
+}
+
+sgr() { printf '\033[%sm' "$1"; }
+sgr_bold() { printf '\033[1;%sm' "$1"; }
+readonly RESET=$'\033[0m'
+
+# Pango markup is a Waybar concern; a terminal shows the tags literally.
+# Entities are unescaped after tag removal so a stray "&lt;b&gt;" in real
+# content survives as text instead of turning back into a tag.
+strip_pango() {
+	sed -e 's/<[^>]*>//g' \
+		-e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&#39;/'"'"'/g' \
+		-e 's/&quot;/"/g' -e 's/&amp;/\&/g'
+}
+
+# ai-usagebar's own severity, mapped to a theme role. Unknown classes stay
+# neutral rather than guessing at a severity the tool did not claim.
+class_role() {
+	case "${1:-}" in
+	critical | warning) printf 'alert' ;;
+	ok | good | normal | "") printf 'ok' ;;
+	*) printf 'muted' ;;
+	esac
+}
+
+class_marker() {
+	case "${1:-}" in
+	critical) printf '!!' ;;
+	warning) printf '! ' ;;
+	*) printf '· ' ;;
+	esac
+}
+
+# Per-vendor placeholders. ai-usagebar namespaces them, so one format string
+# cannot serve every vendor.
+vendor_format() {
+	case "${1,,}" in
+	anthropic) printf '%s' '{plan} · {session_pct}% sess · {weekly_pct}% sem' ;;
+	openai) printf '%s' '{oai_plan} · {oai_session_pct}% · {oai_session_reset}' ;;
+	openrouter) printf '%s' '${or_balance} · hoje ${or_used_today}' ;;
+	zai) printf '%s' '{zai_plan} · {zai_session_pct}% · {zai_session_reset}' ;;
+	kimi) printf '%s' '{kimi_plan} · {kimi_window_pct}% · {kimi_window_reset}' ;;
+	minimax) printf '%s' '{minimax_plan} · {minimax_session_pct}% · {minimax_session_reset}' ;;
+	cursor) printf '%s' '{cursor_plan} · {cursor_total_pct}% · {cursor_reset}' ;;
+	*) printf '%s' '{plan} · {session_pct}%' ;;
+	esac
+}
+
+truncate_title() {
+	local -r text="$1"
+	local -ri limit="$2"
+	if ((${#text} <= limit)); then
+		printf '%s' "$text"
+	else
+		printf '%s…' "${text:0:limit - 1}"
+	fi
+}
+
+fetch_vendor() {
+	local -r vendor="$1" timeout_secs="$2"
+	timeout "$timeout_secs" ai-usagebar --vendor "$vendor" \
+		--format "$(vendor_format "$vendor")" --json 2>/dev/null || true
+}
+
+render() {
+	local -r mode="$1" vendors="$2"
+	local -ri width="$3" timeout_secs="$4"
+	local -r title_c="$5" accent_c="$6" muted_c="$7" alert_c="$8" ok_c="$9"
+
+	printf '%sAI usage%s\n' "$(sgr_bold "$title_c")" "$RESET"
+
+	local vendor payload text tooltip class role color marker line
+	for vendor in $vendors; do
+		payload=$(fetch_vendor "$vendor" "$timeout_secs")
+
+		if [[ -z $payload ]]; then
+			printf '  %s%-11s%s %ssem resposta%s\n' \
+				"$(sgr "$accent_c")" "$vendor" "$RESET" "$(sgr "$muted_c")" "$RESET"
+			continue
+		fi
+
+		text=$(printf '%s' "$payload" | jq -r '.text // ""' | strip_pango)
+		class=$(printf '%s' "$payload" | jq -r '.class // ""')
+
+		if [[ $mode == details ]]; then
+			tooltip=$(printf '%s' "$payload" | jq -r '.tooltip // ""' | strip_pango)
+			printf '  %s%s%s\n' "$(sgr_bold "$accent_c")" "$vendor" "$RESET"
+			[[ -n $tooltip ]] && printf '%s\n' "$tooltip"
+			continue
+		fi
+
+		role=$(class_role "$class")
+		case "$role" in
+		alert) color="$alert_c" ;;
+		ok) color="$ok_c" ;;
+		*) color="$muted_c" ;;
+		esac
+		marker=$(class_marker "$class")
+		line=$(truncate_title "$text" "$((width - 15))")
+
+		printf '  %s%s%s %s%-11s%s %s\n' \
+			"$(sgr "$color")" "$marker" "$RESET" \
+			"$(sgr "$accent_c")" "$vendor" "$RESET" "$line"
+	done
+}
+
+self_test() {
+	local -i failures=0 ran=0
+	check() {
+		local -r label="$1" got="$2" want="$3"
+		ran+=1
+		if [[ $got == "$want" ]]; then
+			printf 'ok   %s\n' "$label"
+		else
+			printf 'FAIL %s\n       got:  %q\n       want: %q\n' "$label" "$got" "$want"
+			failures+=1
+		fi
+	}
+
+	check "pango: remove span" \
+		"$(printf "<span foreground='#e06c75'>Max 5x | 96%%</span>" | strip_pango)" \
+		"Max 5x | 96%"
+	check "pango: remove tags aninhadas" \
+		"$(printf '<span a><b>x</b></span>' | strip_pango)" "x"
+	check "pango: desescapa entidades" \
+		"$(printf '&lt;b&gt; &amp; &#39;x&#39;' | strip_pango)" "<b> & 'x'"
+	check "pango: texto sem markup passa intacto" \
+		"$(printf 'Max 5x | 96%% | 2h 57m' | strip_pango)" "Max 5x | 96% | 2h 57m"
+
+	check "class: critical vira alert" "$(class_role critical)" "alert"
+	check "class: warning vira alert" "$(class_role warning)" "alert"
+	check "class: ok vira ok" "$(class_role ok)" "ok"
+	check "class: vazio vira ok" "$(class_role "")" "ok"
+	# Uma classe nova do ai-usagebar nao deve virar alarme por acidente.
+	check "class: desconhecida fica neutra" "$(class_role inventada)" "muted"
+
+	check "marker: critical" "$(class_marker critical)" "!!"
+	check "marker: warning" "$(class_marker warning)" "! "
+	check "marker: normal" "$(class_marker ok)" "· "
+
+	check "format: anthropic usa placeholders proprios" \
+		"$(vendor_format anthropic)" '{plan} · {session_pct}% sess · {weekly_pct}% sem'
+	check "format: openrouter usa os do or_" \
+		"$(vendor_format openrouter)" '${or_balance} · hoje ${or_used_today}'
+	check "format: vendor desconhecido cai no generico" \
+		"$(vendor_format inexistente)" '{plan} · {session_pct}%'
+	check "format: case-insensitive" "$(vendor_format ANTHROPIC)" "$(vendor_format anthropic)"
+
+	check "truncate: cabe" "$(truncate_title "abc" 5)" "abc"
+	check "truncate: corta" "$(truncate_title "abcdefghij" 5)" "abcd…"
+	check "truncate: multibyte" "$(truncate_title "ãéíóú" 3)" "ãé…"
+
+	check "tema flexoki e truecolor" "$(theme_roles flexoki)" \
+		"38;2;206;205;195 38;2;67;133;190 38;2;135;133;128 38;2;218;112;44 38;2;58;169;159"
+	check "tema desconhecido cai no default" "$(theme_roles inexistente)" \
+		"38;5;252 38;5;39 38;5;245 38;5;214 38;5;42"
+
+	local t
+	for t in default evangelion nerv flexoki; do
+		check "tema $t tem 5 papeis" "$(theme_roles "$t" | wc -w)" "5"
+	done
+
+	check "resolve_theme: --theme vence" \
+		"$(TCLOCK_WIDGET_THEME=nerv resolve_theme flexoki)" "flexoki"
+	check "resolve_theme: var propria vence a generica" \
+		"$(TCLOCK_AI_USAGE_THEME=nerv TCLOCK_WIDGET_THEME=flexoki resolve_theme "")" "nerv"
+
+	if ((failures == 0)); then
+		printf '\n%d testes, tudo passou\n' "$ran"
+		return 0
+	fi
+	printf '\n%d de %d testes falharam\n' "$failures" "$ran"
+	return 1
+}
+
+usage() {
+	cat <<'EOF'
+tclock-ai-usage — uso de plano e creditos de IA, como widget do tclock.
+
+Uso: tclock-ai-usage [opcoes]
+
+  --vendor NAME    vendor do ai-usagebar (repetivel; default: anthropic,
+                   ou $TCLOCK_AI_USAGE_VENDORS separado por espaco)
+  --width N        largura da coluna para truncar (default 46)
+  --timeout N      timeout por vendor, em segundos (default 20)
+  --theme NAME     default, evangelion, nerv ou flexoki. Precedencia: --theme,
+                   $TCLOCK_AI_USAGE_THEME, $TCLOCK_WIDGET_THEME, default
+  --details        imprime o tooltip completo do ai-usagebar, para popup
+  --self-test      roda os testes inline e sai
+  -h, --help       esta ajuda
+EOF
+}
+
+main() {
+	local vendors="${TCLOCK_AI_USAGE_VENDORS:-$DEFAULT_VENDORS}" theme_arg="" mode=compact
+	local -i width=$DEFAULT_WIDTH timeout_secs=20
+	local vendors_from_flags=""
+
+	while (($# > 0)); do
+		case "$1" in
+		--vendor)
+			vendors_from_flags="$vendors_from_flags $2"
+			shift 2
+			;;
+		--width)
+			width="$2"
+			shift 2
+			;;
+		--timeout)
+			timeout_secs="$2"
+			shift 2
+			;;
+		--theme)
+			theme_arg="$2"
+			shift 2
+			;;
+		--details)
+			mode=details
+			shift
+			;;
+		--self-test)
+			self_test
+			exit $?
+			;;
+		-h | --help)
+			usage
+			exit 0
+			;;
+		*)
+			printf 'opcao desconhecida: %s\n' "$1" >&2
+			exit 2
+			;;
+		esac
+	done
+
+	[[ -n $vendors_from_flags ]] && vendors="$vendors_from_flags"
+
+	# Sem a ferramenta o widget explica em vez de ficar em branco: um widget
+	# vazio no relogio nao distingue "nada a relatar" de "quebrado".
+	local missing=""
+	command -v ai-usagebar >/dev/null 2>&1 || missing="ai-usagebar"
+	command -v jq >/dev/null 2>&1 || missing="${missing:+$missing e }jq"
+	if [[ -n $missing ]]; then
+		printf '%s%s nao encontrado no PATH%s\n' "$(sgr '38;5;214')" "$missing" "$RESET"
+		exit 0
+	fi
+
+	local -a roles
+	read -r -a roles <<<"$(theme_roles "$(resolve_theme "$theme_arg")")"
+	render "$mode" "$vendors" "$width" "$timeout_secs" "${roles[@]}"
+}
+
+main "$@"

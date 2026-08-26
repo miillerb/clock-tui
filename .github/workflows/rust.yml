@@ -74,4 +74,6 @@ jobs:
           sudo apt-get update && sudo apt-get install -y shellcheck
           shellcheck --severity=warning examples/widgets/tclock-system-health
           shellcheck --severity=warning examples/widgets/tclock-gh-pending
+          shellcheck --severity=warning examples/widgets/tclock-ai-usage
           bash examples/widgets/tclock-gh-pending --self-test
+          bash examples/widgets/tclock-ai-usage --self-test
