@@ -27,7 +27,7 @@ mod theme;
 mod widget;
 
 use command::run_command;
-use layout::{bottom_widget_height, padded_widget_area, rect_contains};
+use layout::{bottom_widget_height, padded_widget_area, rect_contains, WIDGET_COLUMN_SPACING};
 pub(crate) use layout::{clock_height_for_size, clock_size_for_area, visible_widget_count};
 use popup::{PopupMessage, WidgetPopup};
 use theme::{collect_groups, normalize_themes};
@@ -291,6 +291,7 @@ impl ClockWidgets {
             .collect::<Vec<_>>();
         let chunks = Layout::default()
             .direction(Direction::Horizontal)
+            .spacing(WIDGET_COLUMN_SPACING)
             .constraints(constraints)
             .split(area);
 

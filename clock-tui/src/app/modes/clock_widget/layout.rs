@@ -17,8 +17,12 @@ use super::{
     ULTRAWIDE_TERMINAL_WIDGETS, WIDE_TERMINAL_ASPECT, WIDE_TERMINAL_WIDGETS,
 };
 
-// Adjacent widgets each give up one column at their shared edge, leaving the
-// two visibly blank columns that separate their content.
+// One explicit column supplements the widgets' own side padding. Without it,
+// content that reaches the edge reads as a single-column gap in a compact
+// terminal even though the two padded viewports are adjacent.
+pub(super) const WIDGET_COLUMN_SPACING: u16 = 1;
+// Each widget keeps its content one column away from its edges. The row layout
+// adds the explicit spacing between neighboring viewports.
 const WIDGET_SIDE_PADDING: u16 = 1;
 const WIDGET_VERTICAL_PADDING: u16 = 1;
 
@@ -139,12 +143,21 @@ mod tests {
     }
 
     #[test]
-    fn adjacent_widgets_leave_two_blank_columns_between_content() {
-        let left = padded_widget_area(Rect::new(0, 0, 70, 20));
-        let right = padded_widget_area(Rect::new(70, 0, 70, 20));
-        let left_content_end = left.x + left.width;
+    fn compact_rows_keep_the_explicit_column_between_widget_padding() {
+        use ratatui::layout::{Constraint, Direction, Layout};
 
-        assert_eq!(right.x - left_content_end, 2);
+        for width in 20..=141 {
+            let chunks = Layout::default()
+                .direction(Direction::Horizontal)
+                .spacing(WIDGET_COLUMN_SPACING)
+                .constraints([Constraint::Ratio(1, 2); 2])
+                .split(Rect::new(0, 0, width, 20));
+            let left = padded_widget_area(chunks[0]);
+            let right = padded_widget_area(chunks[1]);
+            let left_content_end = left.x + left.width;
+
+            assert_eq!(right.x - left_content_end, 3, "largura {width}");
+        }
     }
 
     #[test]
