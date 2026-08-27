@@ -22,7 +22,7 @@ set edit:completion:arg-completer[tclock] = {|@words|
             cand --color 'Foreground color of the clock, possible values are: a) Any one of: Black, Red, Green, Yellow, Blue, Magenta, Cyan, Gray, DarkGray, LightRed, LightGreen, LightYellow, LightBlue, LightMagenta, LightCyan, White. b) Hexadecimal color code: #RRGGBB'
             cand -s 'Size of the clock, should be a positive integer (>=1)'
             cand --size 'Size of the clock, should be a positive integer (>=1)'
-            cand --theme 'Initial clock/widget theme, for example "default", "evangelion", or "nerv", plus anything registered in theme.toml. Falls back to TCLOCK_WIDGET_THEME, then config'
+            cand --theme 'Initial clock/widget theme, for example "default", "evangelion", or "nerv", plus anything registered in theme.toml. Falls back to TCLOCK_WIDGET_THEME, the last Shift+T selection, then config'
             cand --list-themes 'Print every theme name this binary can render, built-in and registered, then exit'
             cand -h 'Print help'
             cand --help 'Print help'

@@ -57,6 +57,9 @@ const WIDGET_THEME_ENV: &str = "TCLOCK_WIDGET_THEME";
 const POPUP_MAX_WIDTH: u16 = 110;
 const POPUP_MAX_HEIGHT: u16 = 30;
 const POPUP_MARGIN: u16 = 2;
+const THEME_POPUP_DURATION: Duration = Duration::from_secs(2);
+const THEME_POPUP_HEIGHT: u16 = 3;
+const THEME_POPUP_MARGIN: u16 = 1;
 
 pub(crate) struct ClockWidgets {
     widgets: Vec<ClockWidget>,
@@ -68,6 +71,8 @@ pub(crate) struct ClockWidgets {
     themes: Vec<String>,
     theme_index: usize,
     theme_registry: ThemeRegistry,
+    theme_popup_started_at: Option<Instant>,
+    theme_popup_saved: bool,
     groups: Vec<String>,
     group_index: usize,
     popup_tx: Sender<PopupMessage>,
@@ -397,6 +402,8 @@ impl ClockWidgets {
             themes,
             theme_index: 0,
             theme_registry: ThemeRegistry::default(),
+            theme_popup_started_at: None,
+            theme_popup_saved: true,
             groups,
             group_index: 0,
             popup_tx,
@@ -493,12 +500,14 @@ impl ClockWidgets {
         }
     }
 
-    pub(crate) fn cycle_theme(&mut self) {
+    pub(crate) fn cycle_theme(&mut self) -> Option<String> {
         if self.themes.len() <= 1 {
-            return;
+            return None;
         }
 
         self.theme_index = (self.theme_index + 1) % self.themes.len();
+        self.theme_popup_started_at = Some(Instant::now());
+        self.theme_popup_saved = true;
         let now = Instant::now();
         for widget in &mut self.widgets {
             if widget.visible {
@@ -511,6 +520,11 @@ impl ClockWidgets {
                 widget.next_run = now;
             }
         }
+        Some(self.current_theme().to_string())
+    }
+
+    pub(crate) fn mark_theme_not_saved(&mut self) {
+        self.theme_popup_saved = false;
     }
 
     /// Switch to the next widget group. Widgets outside the new group stop
@@ -694,6 +708,41 @@ impl ClockWidgets {
             .style(theme.widget_style)
             .scroll((popup.scroll, 0))
             .wrap(Wrap { trim: false })
+            .render(inner, buf);
+    }
+
+    pub(crate) fn render_theme_popup(
+        &mut self,
+        terminal_area: Rect,
+        buf: &mut Buffer,
+        theme: ClockTheme,
+    ) {
+        let Some(started_at) = self.theme_popup_started_at else {
+            return;
+        };
+        if Instant::now().saturating_duration_since(started_at) >= THEME_POPUP_DURATION {
+            self.theme_popup_started_at = None;
+            return;
+        }
+
+        let label = if self.theme_popup_saved {
+            format!("Tema: {}", self.current_theme())
+        } else {
+            format!("Tema: {} (não salvo)", self.current_theme())
+        };
+        let area = top_right_popup_area(terminal_area, Line::from(label.as_str()).width());
+        if area.width == 0 || area.height == 0 {
+            return;
+        }
+
+        Clear.render(area, buf);
+        let block = Block::bordered()
+            .style(theme.widget_style)
+            .border_style(theme.widget_marker_style);
+        let inner = block.inner(area);
+        block.render(area, buf);
+        Paragraph::new(label)
+            .style(theme.widget_title_style)
             .render(inner, buf);
     }
 
@@ -982,6 +1031,29 @@ fn centered_popup_area(area: Rect) -> Rect {
             .saturating_add(area.height.saturating_sub(height) / 2),
         width,
         height,
+    }
+}
+
+fn top_right_popup_area(area: Rect, content_width: usize) -> Rect {
+    let margin = THEME_POPUP_MARGIN.saturating_mul(2);
+    let available_width = area.width.saturating_sub(margin);
+    let available_height = area.height.saturating_sub(margin);
+    if available_width < 3 || available_height < THEME_POPUP_HEIGHT {
+        return Rect::default();
+    }
+
+    let content_width = u16::try_from(content_width).unwrap_or(u16::MAX);
+    let width = content_width.saturating_add(2).min(available_width).max(3);
+
+    Rect {
+        x: area
+            .x
+            .saturating_add(area.width)
+            .saturating_sub(THEME_POPUP_MARGIN)
+            .saturating_sub(width),
+        y: area.y.saturating_add(THEME_POPUP_MARGIN),
+        width,
+        height: THEME_POPUP_HEIGHT,
     }
 }
 
@@ -2072,6 +2144,53 @@ mod tests {
     }
 
     #[test]
+    fn theme_popup_area_uses_the_top_right_corner() {
+        assert_eq!(
+            top_right_popup_area(Rect::new(10, 5, 80, 24), "Tema: evangelion".len()),
+            Rect::new(71, 6, 18, 3)
+        );
+        assert_eq!(
+            top_right_popup_area(Rect::new(0, 0, 3, 3), "Tema: default".len()),
+            Rect::default()
+        );
+    }
+
+    #[test]
+    fn cycling_theme_renders_a_temporary_popup() {
+        let mut widgets = ClockWidgets::new(Vec::new(), default_themes());
+        let area = Rect::new(0, 0, 80, 24);
+        let mut buffer = Buffer::empty(area);
+
+        assert_eq!(widgets.cycle_theme().as_deref(), Some("evangelion"));
+        widgets.render_theme_popup(area, &mut buffer, default_clock_theme());
+
+        let popup = top_right_popup_area(area, "Tema: evangelion".len());
+        let label = (popup.x + 1..popup.x + popup.width - 1)
+            .map(|x| buffer[(x, popup.y + 1)].symbol())
+            .collect::<String>();
+        assert_eq!(label, "Tema: evangelion");
+        assert_eq!(
+            buffer[(popup.x, popup.y)].style().fg,
+            default_clock_theme().widget_marker_style.fg
+        );
+
+        widgets.mark_theme_not_saved();
+        let mut buffer = Buffer::empty(area);
+        widgets.render_theme_popup(area, &mut buffer, default_clock_theme());
+        let unsaved_label = "Tema: evangelion (não salvo)";
+        let popup = top_right_popup_area(area, Line::from(unsaved_label).width());
+        let label = (popup.x + 1..popup.x + popup.width - 1)
+            .map(|x| buffer[(x, popup.y + 1)].symbol())
+            .collect::<String>();
+        assert_eq!(label, unsaved_label);
+
+        widgets.theme_popup_started_at =
+            Some(Instant::now().checked_sub(THEME_POPUP_DURATION).unwrap());
+        widgets.render_theme_popup(area, &mut buffer, default_clock_theme());
+        assert_eq!(widgets.theme_popup_started_at, None);
+    }
+
+    #[test]
     fn cycling_theme_refreshes_visible_widgets_and_ignores_single_theme() {
         let mut widgets = ClockWidgets::new(
             vec![widget_config("one"), widget_config("hidden")],
@@ -2086,7 +2205,7 @@ mod tests {
         widgets.widgets[1].output = "old hidden".to_string();
         widgets.widgets[1].next_run = Instant::now() + Duration::from_secs(60);
 
-        widgets.cycle_theme();
+        assert_eq!(widgets.cycle_theme().as_deref(), Some("evangelion"));
 
         assert_eq!(widgets.current_theme(), "evangelion");
         assert_eq!(widgets.widgets[0].output, "Loading...");
@@ -2097,9 +2216,10 @@ mod tests {
         let mut single = ClockWidgets::new(vec![widget_config("one")], vec!["only".to_string()]);
         single.render(area, area, &mut buffer, default_clock_theme());
         single.widgets[0].output = "old".to_string();
-        single.cycle_theme();
+        assert_eq!(single.cycle_theme(), None);
         assert_eq!(single.current_theme(), "only");
         assert_eq!(single.widgets[0].output, "old");
+        assert_eq!(single.theme_popup_started_at, None);
     }
 
     fn bottom_widget_config(title: &str) -> ClockWidgetConfig {

@@ -26,7 +26,7 @@ end
 
 complete -c tclock -n "__fish_tclock_needs_command" -s c -l color -d 'Foreground color of the clock, possible values are: a) Any one of: Black, Red, Green, Yellow, Blue, Magenta, Cyan, Gray, DarkGray, LightRed, LightGreen, LightYellow, LightBlue, LightMagenta, LightCyan, White. b) Hexadecimal color code: #RRGGBB' -r
 complete -c tclock -n "__fish_tclock_needs_command" -s s -l size -d 'Size of the clock, should be a positive integer (>=1)' -r
-complete -c tclock -n "__fish_tclock_needs_command" -l theme -d 'Initial clock/widget theme, for example "default", "evangelion", or "nerv", plus anything registered in theme.toml. Falls back to TCLOCK_WIDGET_THEME, then config' -r
+complete -c tclock -n "__fish_tclock_needs_command" -l theme -d 'Initial clock/widget theme, for example "default", "evangelion", or "nerv", plus anything registered in theme.toml. Falls back to TCLOCK_WIDGET_THEME, the last Shift+T selection, then config' -r
 complete -c tclock -n "__fish_tclock_needs_command" -l list-themes -d 'Print every theme name this binary can render, built-in and registered, then exit'
 complete -c tclock -n "__fish_tclock_needs_command" -s h -l help -d 'Print help'
 complete -c tclock -n "__fish_tclock_needs_command" -f -a "clock" -d 'The clock mode displays the current time, the default mode'

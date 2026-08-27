@@ -25,7 +25,7 @@ Register-ArgumentCompleter -Native -CommandName 'tclock' -ScriptBlock {
             [CompletionResult]::new('--color', '--color', [CompletionResultType]::ParameterName, 'Foreground color of the clock, possible values are: a) Any one of: Black, Red, Green, Yellow, Blue, Magenta, Cyan, Gray, DarkGray, LightRed, LightGreen, LightYellow, LightBlue, LightMagenta, LightCyan, White. b) Hexadecimal color code: #RRGGBB')
             [CompletionResult]::new('-s', '-s', [CompletionResultType]::ParameterName, 'Size of the clock, should be a positive integer (>=1)')
             [CompletionResult]::new('--size', '--size', [CompletionResultType]::ParameterName, 'Size of the clock, should be a positive integer (>=1)')
-            [CompletionResult]::new('--theme', '--theme', [CompletionResultType]::ParameterName, 'Initial clock/widget theme, for example "default", "evangelion", or "nerv", plus anything registered in theme.toml. Falls back to TCLOCK_WIDGET_THEME, then config')
+            [CompletionResult]::new('--theme', '--theme', [CompletionResultType]::ParameterName, 'Initial clock/widget theme, for example "default", "evangelion", or "nerv", plus anything registered in theme.toml. Falls back to TCLOCK_WIDGET_THEME, the last Shift+T selection, then config')
             [CompletionResult]::new('--list-themes', '--list-themes', [CompletionResultType]::ParameterName, 'Print every theme name this binary can render, built-in and registered, then exit')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help')

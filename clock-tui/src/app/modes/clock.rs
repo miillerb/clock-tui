@@ -69,8 +69,12 @@ impl Clock {
         self.widgets.scroll_active_to_bottom();
     }
 
-    pub(crate) fn cycle_widget_theme(&mut self) {
-        self.widgets.cycle_theme();
+    pub(crate) fn cycle_widget_theme(&mut self) -> Option<String> {
+        self.widgets.cycle_theme()
+    }
+
+    pub(crate) fn mark_theme_not_saved(&mut self) {
+        self.widgets.mark_theme_not_saved();
     }
 
     pub(crate) fn cycle_widget_group(&mut self) {
@@ -153,6 +157,9 @@ impl Clock {
             self.widgets.render(layout.widgets_area, area, buf, theme);
             self.widgets.render_popup(area, buf, theme);
         }
+
+        let theme = self.current_theme();
+        self.widgets.render_theme_popup(area, buf, theme);
     }
 }
 
@@ -463,12 +470,40 @@ mod tests {
             Some(Color::Indexed(214))
         );
 
-        clock.cycle_widget_theme();
+        assert_eq!(clock.cycle_widget_theme().as_deref(), Some("default"));
 
         assert_eq!(clock.current_widget_theme_for_test(), "default");
         assert_eq!(
             clock.current_theme_for_test().clock_style.fg,
             Some(Color::Green)
         );
+    }
+    #[test]
+    fn theme_popup_renders_without_configured_widgets() {
+        let mut clock = Clock::new(
+            1,
+            Style::default().fg(Color::Green),
+            false,
+            false,
+            true,
+            None,
+            Vec::new(),
+            vec!["nerv".to_string(), "default".to_string()],
+        );
+        let area = Rect::new(0, 0, 80, 24);
+        let mut buffer = Buffer::empty(area);
+
+        assert_eq!(clock.cycle_widget_theme().as_deref(), Some("default"));
+        clock.render(area, &mut buffer);
+
+        let rendered = (0..area.height)
+            .map(|y| {
+                (0..area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(rendered.contains("Tema: default"));
     }
 }

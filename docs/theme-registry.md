@@ -41,7 +41,8 @@ tclock --theme flexoki
 TCLOCK_WIDGET_THEME=flexoki tclock
 ```
 
-An explicit `--theme` wins over the environment variable.
+An explicit `--theme` wins over the environment variable. Both override the
+last theme selected with `Shift+T` for one run.
 
 ## Colors
 
@@ -97,6 +98,11 @@ widget_themes = ["default", "evangelion", "nerv"]
 
 With `flexoki` registered, the cycle is
 `default → evangelion → nerv → flexoki`.
+
+Each successful switch is saved in `state.toml` beside `config.toml`, without
+rewriting the user's configuration or its comments. The next run starts from
+that theme. If a saved name is no longer configured or registered, it is
+ignored and the cycle starts from its first configured theme instead.
 
 Two details worth knowing, because both are load-bearing:
 

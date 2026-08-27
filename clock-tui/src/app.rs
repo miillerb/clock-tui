@@ -1,4 +1,4 @@
-use std::sync::OnceLock;
+use std::{path::PathBuf, sync::OnceLock};
 
 use chrono::DateTime;
 use chrono::Duration;
@@ -123,7 +123,7 @@ pub struct App {
     #[arg(short, long, value_parser = parse_size)]
     pub size: Option<u16>,
 
-    /// Initial clock/widget theme, for example "default", "evangelion", or "nerv", plus anything registered in theme.toml. Falls back to TCLOCK_WIDGET_THEME, then config.
+    /// Initial clock/widget theme, for example "default", "evangelion", or "nerv", plus anything registered in theme.toml. Falls back to TCLOCK_WIDGET_THEME, the last Shift+T selection, then config.
     #[arg(long, value_parser = parse_theme_name)]
     pub theme: Option<String>,
 
@@ -131,6 +131,8 @@ pub struct App {
     #[arg(long, action)]
     pub list_themes: bool,
 
+    #[arg(skip)]
+    theme_state_path: Option<PathBuf>,
     #[arg(skip)]
     clock: Option<Clock>,
     #[arg(skip)]
@@ -151,6 +153,11 @@ impl App {
         // Load config
         let config = Config::load();
         let default_config = config.as_ref().map(|c| &c.default);
+        let theme_state_path = Config::state_path();
+        let persisted_theme = theme_state_path
+            .as_deref()
+            .and_then(Config::load_selected_theme);
+        self.theme_state_path = theme_state_path;
 
         self.clock = None;
         self.timer = None;
@@ -244,6 +251,7 @@ impl App {
                 let widget_themes = resolve_widget_themes(
                     self.theme.as_deref(),
                     std::env::var(WIDGET_THEME_ENV).ok().as_deref(),
+                    persisted_theme.as_deref(),
                     clock_config
                         .map(|c| c.widget_themes.clone())
                         .unwrap_or_default(),
@@ -340,9 +348,18 @@ impl App {
     }
 
     pub fn on_key(&mut self, key: KeyCode) {
+        let theme_state_path = self.theme_state_path.as_deref();
         if let Some(w) = self.clock.as_mut() {
             match key {
-                KeyCode::Char('T') => w.cycle_widget_theme(),
+                KeyCode::Char('T') => {
+                    if let Some(theme) = w.cycle_widget_theme() {
+                        let saved = theme_state_path
+                            .is_some_and(|path| Config::save_selected_theme(path, &theme).is_ok());
+                        if !saved {
+                            w.mark_theme_not_saved();
+                        }
+                    }
+                }
                 KeyCode::Char('g') => w.cycle_widget_group(),
                 KeyCode::Char('z') => w.toggle_widgets(),
                 KeyCode::Home => w.scroll_active_widget_to_top(),
@@ -503,6 +520,7 @@ fn parse_theme_name(value: &str) -> Result<String, String> {
 fn resolve_widget_themes(
     cli_theme: Option<&str>,
     env_theme: Option<&str>,
+    persisted_theme: Option<&str>,
     configured_themes: Vec<String>,
     registered_themes: Vec<String>,
 ) -> Vec<String> {
@@ -521,6 +539,13 @@ fn resolve_widget_themes(
         .map(str::trim)
         .filter(|theme| !theme.is_empty());
     let Some(requested) = requested else {
+        if let Some(index) = persisted_theme.and_then(|persisted| {
+            themes
+                .iter()
+                .position(|theme| normalize_theme_name(theme) == normalize_theme_name(persisted))
+        }) {
+            themes.rotate_left(index);
+        }
         return themes;
     };
 
@@ -650,10 +675,23 @@ pub fn list_theme_names() -> (Vec<String>, Vec<String>) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
     use super::*;
     use crate::config::{ClockWidgetConfig, ClockWidgetPopupActionConfig, WidgetPosition};
     use clap::Parser;
     use ratatui::{buffer::Buffer, layout::Rect};
+
+    fn temporary_state_path() -> PathBuf {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        std::env::temp_dir()
+            .join(format!(
+                "clock-tui-app-state-test-{}-{}",
+                std::process::id(),
+                NEXT_ID.fetch_add(1, Ordering::Relaxed)
+            ))
+            .join("state.toml")
+    }
 
     #[test]
     fn parse_duration_accepts_supported_units() {
@@ -728,6 +766,7 @@ mod tests {
 
     #[test]
     fn uppercase_t_cycles_clock_theme_and_lowercase_t_does_not() {
+        let state_path = temporary_state_path();
         let clock = Clock::new(
             DEFAULT_CLOCK_SIZE,
             Style::default(),
@@ -749,6 +788,7 @@ mod tests {
             size: None,
             theme: None,
             list_themes: false,
+            theme_state_path: Some(state_path.clone()),
             clock: Some(clock),
             timer: None,
             stopwatch: None,
@@ -762,6 +802,10 @@ mod tests {
             clock.current_theme_for_test().clock_style.fg,
             Some(Color::Indexed(196))
         );
+        assert_eq!(
+            Config::load_selected_theme(&state_path).as_deref(),
+            Some("nerv")
+        );
 
         app.on_key(KeyCode::Char('t'));
         assert_eq!(
@@ -771,6 +815,8 @@ mod tests {
                 .current_widget_theme_for_test(),
             "nerv"
         );
+
+        std::fs::remove_dir_all(state_path.parent().unwrap()).unwrap();
     }
 
     #[test]
@@ -796,6 +842,7 @@ mod tests {
             size: None,
             theme: None,
             list_themes: false,
+            theme_state_path: None,
             clock: Some(clock),
             timer: None,
             stopwatch: None,
@@ -851,6 +898,7 @@ mod tests {
             size: None,
             theme: None,
             list_themes: false,
+            theme_state_path: None,
             clock: Some(clock),
             timer: None,
             stopwatch: None,
@@ -875,19 +923,47 @@ mod tests {
         };
 
         assert_eq!(
-            resolve_widget_themes(None, None, builtins(), Vec::new()),
+            resolve_widget_themes(None, None, None, builtins(), Vec::new()),
             vec!["default", "evangelion", "nerv"]
         );
         assert_eq!(
-            resolve_widget_themes(None, Some("nerv"), builtins(), Vec::new()),
+            resolve_widget_themes(None, Some("nerv"), None, builtins(), Vec::new()),
             vec!["nerv", "default", "evangelion"]
         );
         assert_eq!(
-            resolve_widget_themes(Some("default"), Some("nerv"), builtins(), Vec::new()),
+            resolve_widget_themes(None, None, Some("nerv"), builtins(), Vec::new()),
+            vec!["nerv", "default", "evangelion"]
+        );
+        assert_eq!(
+            resolve_widget_themes(None, None, Some("evangelion"), builtins(), Vec::new()),
+            vec!["evangelion", "nerv", "default"]
+        );
+        assert_eq!(
+            resolve_widget_themes(
+                None,
+                Some("evangelion"),
+                Some("nerv"),
+                builtins(),
+                Vec::new(),
+            ),
+            vec!["evangelion", "default", "nerv"]
+        );
+        assert_eq!(
+            resolve_widget_themes(None, None, Some("missing"), builtins(), Vec::new()),
             vec!["default", "evangelion", "nerv"]
         );
         assert_eq!(
-            resolve_widget_themes(Some("eva"), None, vec!["default".to_string()], Vec::new()),
+            resolve_widget_themes(Some("default"), Some("nerv"), None, builtins(), Vec::new(),),
+            vec!["default", "evangelion", "nerv"]
+        );
+        assert_eq!(
+            resolve_widget_themes(
+                Some("eva"),
+                None,
+                None,
+                vec!["default".to_string()],
+                Vec::new(),
+            ),
             vec!["eva", "default"]
         );
     }
@@ -898,7 +974,7 @@ mod tests {
         let registered = vec!["flexoki".to_string(), "gruvbox".to_string()];
 
         assert_eq!(
-            resolve_widget_themes(None, None, configured, registered),
+            resolve_widget_themes(None, None, None, configured, registered),
             vec!["default", "nerv", "flexoki", "gruvbox"]
         );
     }
@@ -909,6 +985,7 @@ mod tests {
         // must not make Shift+T stop on it twice.
         assert_eq!(
             resolve_widget_themes(
+                None,
                 None,
                 None,
                 vec!["default".to_string(), "NERV".to_string()],
@@ -925,6 +1002,7 @@ mod tests {
             resolve_widget_themes(
                 Some("flexoki"),
                 None,
+                None,
                 vec!["default".to_string()],
                 vec!["flexoki".to_string()],
             ),
@@ -937,7 +1015,7 @@ mod tests {
         let configured = vec!["default".to_string(), "evangelion".to_string()];
 
         assert_eq!(
-            resolve_widget_themes(None, None, configured.clone(), Vec::new()),
+            resolve_widget_themes(None, None, None, configured.clone(), Vec::new()),
             configured
         );
     }

@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use chrono_tz::Tz;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 pub(crate) const DEFAULT_WIDGET_REFRESH_SECS: u64 = 15 * 60;
 pub(crate) const DEFAULT_WIDGET_TIMEOUT_SECS: u64 = 30;
@@ -243,6 +243,12 @@ fn default_widget_themes() -> Vec<String> {
 
 const CONFIG_FILE_NAME: &str = "config.toml";
 const THEME_FILE_NAME: &str = "theme.toml";
+const STATE_FILE_NAME: &str = "state.toml";
+
+#[derive(Debug, Deserialize, Serialize)]
+struct RuntimeState {
+    selected_theme: String,
+}
 
 /// Candidate locations for one of tclock's files, highest priority first.
 /// Shared by config.toml and theme.toml so a user who moved one never has to
@@ -414,11 +420,52 @@ impl Config {
             }
         }
     }
+
+    /// Mutable runtime state lives beside config.toml so changing a theme never
+    /// has to rewrite the user's commented configuration.
+    pub(crate) fn state_path() -> Option<PathBuf> {
+        Self::config_path().map(|path| path.with_file_name(STATE_FILE_NAME))
+    }
+
+    pub(crate) fn load_selected_theme(path: impl AsRef<Path>) -> Option<String> {
+        let content = std::fs::read_to_string(path).ok()?;
+        let state: RuntimeState = toml::from_str(&content).ok()?;
+        let theme = state.selected_theme.trim();
+        (!theme.is_empty()).then(|| theme.to_string())
+    }
+
+    pub(crate) fn save_selected_theme(path: impl AsRef<Path>, theme: &str) -> Result<(), String> {
+        let path = path.as_ref();
+        let parent = path
+            .parent()
+            .ok_or_else(|| format!("invalid state path: {}", path.display()))?;
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("failed to create {}: {error}", parent.display()))?;
+        let content = toml::to_string(&RuntimeState {
+            selected_theme: theme.to_string(),
+        })
+        .map_err(|error| format!("failed to serialize theme state: {error}"))?;
+        std::fs::write(path, content)
+            .map_err(|error| format!("failed to write {}: {error}", path.display()))
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
     use super::*;
+
+    fn temporary_state_path() -> PathBuf {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        std::env::temp_dir()
+            .join(format!(
+                "clock-tui-state-test-{}-{}",
+                std::process::id(),
+                NEXT_ID.fetch_add(1, Ordering::Relaxed)
+            ))
+            .join(STATE_FILE_NAME)
+    }
 
     #[test]
     fn clock_widget_defaults_and_string_command_parse() {
@@ -543,6 +590,21 @@ mod tests {
                 native.join("tclock").join("config.toml"),
             ]
         );
+    }
+
+    #[test]
+    fn selected_theme_state_round_trips_separately_from_config() {
+        let state_path = temporary_state_path();
+
+        Config::save_selected_theme(&state_path, "flexoki").unwrap();
+
+        assert_eq!(
+            Config::load_selected_theme(&state_path).as_deref(),
+            Some("flexoki")
+        );
+        assert!(!state_path.with_file_name(CONFIG_FILE_NAME).exists());
+
+        std::fs::remove_dir_all(state_path.parent().unwrap()).unwrap();
     }
 }
 
