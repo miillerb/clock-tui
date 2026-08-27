@@ -44,4 +44,4 @@
 
 ## Tests
 - Focused unit tests exist in `clock-tui/src/config.rs`, `clock-tui/src/app.rs` and `clock-tui/src/app/modes/`; use Cargo’s standard filter, e.g. `cargo test clock_widget --package clock-tui`.
-- The bash widgets in `examples/widgets/` carry their own inline tests: `bash examples/widgets/tclock-gh-pending --self-test` runs them with no network access. Keep them inline and runnable rather than moving them to a harness the release tarball would not ship.
+- All three bash widgets in `examples/widgets/` carry their own inline tests: `bash examples/widgets/<widget> --self-test` runs them with no network access and without reading the host — `tclock-system-health` in particular must not call `systemctl` or touch `/boot` under `--self-test`, or the test would pass or fail depending on the machine. Keep them inline and runnable rather than moving them to a harness the release tarball would not ship.

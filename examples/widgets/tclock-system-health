@@ -75,6 +75,7 @@
 #                                   or $TCLOCK_SYSTEM_HEALTH_THEME, falling back
 #                                   to generic $TCLOCK_WIDGET_THEME from tclock)
 #   --list-themes                   print available themes and exit
+#   --self-test                     run the inline unit tests and exit
 set -u
 export LC_ALL=C
 
@@ -175,6 +176,7 @@ LEFT_COL=""
 LEFT_COL_SET=0
 WIDTH=${TCLOCK_WIDGET_WIDTH:-}
 SINGLE_COLUMN=0
+SELF_TEST=0
 NO_BTRFS=0
 DETAILS=0
 TITLE="System Health"
@@ -216,6 +218,7 @@ while [ $# -gt 0 ]; do
     --title)          need_val "$1" "${2-}"; TITLE=$2; shift 2 ;;
     --theme)          need_val "$1" "${2-}"; THEME=$2; shift 2 ;;
     --list-themes)    list_themes; exit 0 ;;
+    --self-test)      SELF_TEST=1; shift ;;
     -h|--help)        awk 'NR >= 2 && /^set -u$/ { exit } NR >= 2 { sub(/^# ?/, ""); print }' "$0"; exit 0 ;;
     *) die "unknown option: $1 (see --help)" ;;
   esac
@@ -242,14 +245,19 @@ width_forces_single_column() {
 [ "$LEFT_COL_SET" = 1 ] || LEFT_COL=$(derive_left_col "$WIDTH")
 width_forces_single_column "$WIDTH" && SINGLE_COLUMN=1
 [ "$LEFT_COL" -ge 20 ] || die "--left-col must be at least 20"
-command -v systemctl >/dev/null 2>&1 || die "systemctl is required"
 apply_theme "$THEME"
+
+# The self-test exercises the pure helpers, which are defined further down, so
+# it is dispatched at the end of the file. Everything that touches the machine
+# is skipped for it: the AUR-style check is that a test never depends on the
+# host it runs on.
+[ "$SELF_TEST" = 1 ] || command -v systemctl >/dev/null 2>&1 || die "systemctl is required"
 
 # default exclusions: removable media (override by passing any --exclude-mount)
 [ ${#EXCLUDE_MOUNTS[@]} -eq 0 ] && EXCLUDE_MOUNTS=(/run/media /media)
 
 # zero-config: detect common setups when no left-column flags were given
-if [ ${#LEFT_SPEC[@]} -eq 0 ]; then
+if [ "$SELF_TEST" = 0 ] && [ ${#LEFT_SPEC[@]} -eq 0 ]; then
   while read -r t_unit; do
     t_unit=${t_unit%.timer}
     [ -n "$t_unit" ] || continue
@@ -910,7 +918,97 @@ main() {
   return 0
 }
 
-if [ "$DETAILS" = 1 ]; then
+# ---------- inline tests ----------
+# Kept in the script rather than in a harness: the release tarball ships this
+# file alone, so a test that lives anywhere else is a test the user who
+# installed it cannot run. Nothing here reads the host — no systemctl, no
+# btrfs, no /boot — so the result is the same on any machine.
+self_test() {
+  local failures=0 ran=0
+  check() {
+    local label=$1 got=$2 want=$3
+    ran=$((ran + 1))
+    if [ "$got" = "$want" ]; then
+      printf 'ok   %s\n' "$label"
+    else
+      printf 'FAIL %s\n       got:  %s\n       want: %s\n' "$label" "$got" "$want"
+      failures=$((failures + 1))
+    fi
+  }
+
+  check "is_uint: aceita zero" "$(is_uint 0 && echo sim || echo nao)" "sim"
+  check "is_uint: recusa vazio" "$(is_uint '' && echo sim || echo nao)" "nao"
+  check "is_uint: recusa negativo" "$(is_uint -1 && echo sim || echo nao)" "nao"
+  check "is_uint: recusa decimal" "$(is_uint 1.5 && echo sim || echo nao)" "nao"
+
+  check "human_bytes: abaixo de 1 KiB fica em bytes" "$(human_bytes 512)" "512 B"
+  check "human_bytes: uma casa decimal ate 10" "$(human_bytes 1536)" "1.5 KiB"
+  check "human_bytes: sem casa decimal acima de 10" "$(human_bytes 11534336)" "11 MiB"
+  check "human_bytes: escala ate TiB" "$(human_bytes 1099511627776)" "1.0 TiB"
+
+  # A largura visivel ignora ANSI e conta caracteres, nao bytes: um acento
+  # ocupa duas posicoes em bytes e uma na tela, e a coluna sairia torta.
+  check "vlen: ignora sequencias ANSI" "$(vlen "$(sgr 31)abc$(sgr 0)")" "3"
+  check "vlen: conta caracteres, nao bytes" "$(vlen 'ção')" "3"
+  check "vlen: string vazia" "$(vlen '')" "0"
+
+  local saved_left=$LEFT_COL
+  LEFT_COL=10
+  check "pair: preenche ate a coluna" "$(pair abc def)" "abc       def"
+  check "pair: sem direita nao preenche" "$(pair abc '')" "abc"
+  check "pair: esquerda longa mantem um espaco" "$(pair abcdefghijkl xy)" "abcdefghijkl xy"
+  check "pair: alinha pela largura visivel, nao pelos bytes" \
+    "$(vlen "$(pair 'ção' fim)")" "$(vlen "$(pair abc fim)")"
+  LEFT_COL=$saved_left
+
+  # Sem largura conhecida o layout tem de ficar como sempre foi.
+  check "left_col: largura ausente mantem o default" "$(derive_left_col '')" "$DEFAULT_LEFT_COL"
+  check "left_col: largura invalida mantem o default" "$(derive_left_col abc)" "$DEFAULT_LEFT_COL"
+  check "left_col: largura estreita mantem o default" "$(derive_left_col 40)" "$DEFAULT_LEFT_COL"
+  check "left_col: metade da largura util" "$(derive_left_col 120)" "60"
+  check "left_col: no limite ja divide" "$(derive_left_col "$MIN_PAIRED_WIDTH")" "$((MIN_PAIRED_WIDTH / 2))"
+
+  check "coluna unica: estreito empilha" \
+    "$(width_forces_single_column 40 && echo sim || echo nao)" "sim"
+  check "coluna unica: largo pareia" \
+    "$(width_forces_single_column 120 && echo sim || echo nao)" "nao"
+  check "coluna unica: largura desconhecida nao decide" \
+    "$(width_forces_single_column '' && echo sim || echo nao)" "nao"
+
+  check "temas: lista conhecida" "$(list_themes | paste -sd, -)" "default,evangelion,nerv,flexoki"
+  check "temas: nomes para a mensagem de erro" "$(available_themes)" "default, evangelion, nerv, flexoki"
+
+  # As validacoes de flag sao a fronteira com o usuario: erram cedo, com o
+  # valor ofensor, em vez de renderizar um painel com numero errado.
+  check "flag: --timer sem UNIT falha" \
+    "$("$0" --timer soh-label >/dev/null 2>&1; echo $?)" "2"
+  check "flag: --timer com campo extra falha" \
+    "$("$0" --timer a:b:1:c:d >/dev/null 2>&1; echo $?)" "2"
+  # --list-themes, nao --self-test: o segundo reentraria aqui e o teste
+  # chamaria a si mesmo para sempre. Ele sai logo apos o --timer ser validado.
+  check "flag: --timer aceita STALE_HOURS auto" \
+    "$("$0" --timer a:b:auto:c --list-themes >/dev/null 2>&1; echo $?)" "0"
+  check "flag: --disk-warn acima de --disk-crit falha" \
+    "$("$0" --disk-warn 99 --disk-crit 50 >/dev/null 2>&1; echo $?)" "2"
+  check "flag: --left-col abaixo do minimo falha" \
+    "$("$0" --left-col 5 >/dev/null 2>&1; echo $?)" "2"
+  check "flag: tema desconhecido falha" \
+    "$("$0" --theme inexistente >/dev/null 2>&1; echo $?)" "2"
+  check "flag: opcao desconhecida falha" \
+    "$("$0" --nao-existe >/dev/null 2>&1; echo $?)" "2"
+
+  printf '\n%d testes, ' "$ran"
+  if [ "$failures" -eq 0 ]; then
+    printf 'tudo passou\n'
+    return 0
+  fi
+  printf '%d falhou(ram)\n' "$failures"
+  return 1
+}
+
+if [ "$SELF_TEST" = 1 ]; then
+  self_test
+elif [ "$DETAILS" = 1 ]; then
   details_main
 else
   main

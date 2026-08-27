@@ -77,3 +77,4 @@ jobs:
           shellcheck --severity=warning examples/widgets/tclock-ai-usage
           bash examples/widgets/tclock-gh-pending --self-test
           bash examples/widgets/tclock-ai-usage --self-test
+          bash examples/widgets/tclock-system-health --self-test
