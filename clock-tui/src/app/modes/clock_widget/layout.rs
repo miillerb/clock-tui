@@ -11,9 +11,9 @@ use ratatui::style::Style;
 
 use super::ansi::widget_text;
 use super::{
-    ClockTheme, CELL_HEIGHT_TO_WIDTH_RATIO, CLOCK_CHARACTER_SPACING, CLOCK_GLYPH_COLUMNS,
-    CLOCK_GLYPH_ROWS, CLOCK_HEADER_VERTICAL_PADDING, CLOCK_HORIZONTAL_MARGIN,
-    CLOCK_NO_HEADER_VERTICAL_PADDING, SQUARE_TERMINAL_WIDGETS, ULTRAWIDE_TERMINAL_ASPECT,
+    ClockTheme, CELL_HEIGHT_TO_WIDTH_RATIO, CLOCK_BOTTOM_MARGIN, CLOCK_CHARACTER_SPACING,
+    CLOCK_GLYPH_COLUMNS, CLOCK_GLYPH_ROWS, CLOCK_HEADER_GAP, CLOCK_HORIZONTAL_MARGIN,
+    CLOCK_TOP_MARGIN, SQUARE_TERMINAL_WIDGETS, ULTRAWIDE_TERMINAL_ASPECT,
     ULTRAWIDE_TERMINAL_WIDGETS, WIDE_TERMINAL_ASPECT, WIDE_TERMINAL_WIDGETS,
 };
 
@@ -102,17 +102,24 @@ pub(crate) fn clock_height_for_size(size: u16, header_lines: u16) -> u16 {
         .saturating_add(clock_vertical_padding(header_lines))
 }
 
-// Two rows per extra header line, not one. render_centered centers the clock
-// inside this block, so padding is split evenly above and below it: adding a
-// single row buys only half a row above, which integer division then rounds
-// away, and the header silently falls outside the area and stops rendering.
-// The base of 4 is this same rule at header_lines = 1.
+// The block around the digits, spelled out: a margin row, the header, the row
+// under it, and two rows below. So an extra header line costs exactly one more
+// row, and what sits under the digits does not move with it.
+//
+// It used to be two rows per header line, from a single constant of 4, because
+// render_centered centered the digits inside this block and an odd padding
+// rounded the header out of the area entirely. It no longer centers blindly —
+// the header is placed first and the digits move down for it — so the padding
+// no longer has to be even and the parts can be named.
 fn clock_vertical_padding(header_lines: u16) -> u16 {
-    if header_lines > 0 {
-        CLOCK_HEADER_VERTICAL_PADDING.saturating_add(2 * (header_lines - 1))
+    let above = if header_lines > 0 {
+        CLOCK_TOP_MARGIN
+            .saturating_add(header_lines)
+            .saturating_add(CLOCK_HEADER_GAP)
     } else {
-        CLOCK_NO_HEADER_VERTICAL_PADDING
-    }
+        CLOCK_TOP_MARGIN
+    };
+    above.saturating_add(CLOCK_BOTTOM_MARGIN)
 }
 
 #[cfg(test)]

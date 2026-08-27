@@ -248,4 +248,88 @@ mod tests {
             (Duration::minutes(DEFAULT_TIMER_MINUTES), 0)
         );
     }
+
+    /// A paused timer's footer is live state — the digits stopped moving — and
+    /// the title is configuration. Making room for the title must never cost
+    /// the footer, which is what the header-first placement would do if it
+    /// were allowed to spend the two rows the footer needs.
+    #[test]
+    fn making_room_for_the_title_never_costs_the_paused_footer() {
+        fn shape(height: u16) -> Vec<&'static str> {
+            let timer = Timer::new(
+                1,
+                Style::default(),
+                vec![Duration::minutes(5)],
+                vec!["Foco".to_string()],
+                false,
+                DurationFormat::HourMinSec,
+                true,
+                false,
+                Vec::new(),
+            );
+            let area = Rect::new(0, 0, 60, height);
+            let mut buffer = Buffer::empty(area);
+            (&timer).render(area, &mut buffer);
+            (0..height)
+                .map(|y| {
+                    let row: String = (0..area.width).map(|x| buffer[(x, y)].symbol()).collect();
+                    if row.contains('\u{2588}') {
+                        "digitos"
+                    } else if row.trim().is_empty() {
+                        "branco"
+                    } else {
+                        "rotulo"
+                    }
+                })
+                .collect()
+        }
+
+        // Eight rows cannot hold both: the title needs its line plus the gap
+        // under it, and the footer needs a gap plus its own line, which is one
+        // row more than there is. The footer wins — the digits being frozen is
+        // the thing the user cannot work out from the screen.
+        assert_eq!(
+            shape(8),
+            vec![
+                "branco", "digitos", "digitos", "digitos", "digitos", "digitos", "branco",
+                "rotulo",
+            ]
+        );
+
+        // Nine rows fit both, each with its own single blank row.
+        assert_eq!(
+            shape(9),
+            vec![
+                "rotulo", "branco", "digitos", "digitos", "digitos", "digitos", "digitos",
+                "branco", "rotulo",
+            ]
+        );
+
+        // A comfortable area is unchanged: margin, title, gap, digits, gap,
+        // footer — exactly where they were before any of this.
+        assert_eq!(
+            shape(11)[..3],
+            ["branco", "rotulo", "branco"],
+            "altura confortavel nao deveria ter mudado"
+        );
+    }
+
+    /// The stopwatch passes no header at all, so the placement ladder never
+    /// runs for it. Pinned because the ladder lives in shared code: a future
+    /// change that made it unconditional would move the stopwatch too.
+    #[test]
+    fn stopwatch_layout_is_untouched_by_the_header_ladder() {
+        use super::super::stopwatch::Stopwatch;
+
+        let stopwatch = Stopwatch::new(1, Style::default());
+        let area = Rect::new(0, 0, 60, 9);
+        let mut buffer = Buffer::empty(area);
+        (&stopwatch).render(area, &mut buffer);
+
+        let digit_rows: Vec<u16> = (0..area.height)
+            .filter(|&y| (0..area.width).any(|x| buffer[(x, y)].symbol() == "\u{2588}"))
+            .collect();
+        // (9 - 5) / 2 == 2: still centered, not pushed down.
+        assert_eq!(digit_rows.first(), Some(&2));
+    }
 }

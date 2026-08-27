@@ -52,8 +52,14 @@ const CLOCK_GLYPH_COLUMNS: usize = 6;
 const CLOCK_GLYPH_ROWS: usize = 5;
 const CLOCK_CHARACTER_SPACING: u16 = 2;
 const CLOCK_HORIZONTAL_MARGIN: u16 = 4;
-const CLOCK_HEADER_VERTICAL_PADDING: u16 = 4;
-const CLOCK_NO_HEADER_VERTICAL_PADDING: u16 = 2;
+// The rows the clock block reserves around its digits, named because the sum
+// used to be a single 4 that nobody could take apart. Two above and one below,
+// which read as the same margin on screen: the widget area under the clock
+// adds a padding row of its own, so one row here is already two blank rows
+// between the last digit and the first line of a widget.
+const CLOCK_TOP_MARGIN: u16 = 2;
+const CLOCK_HEADER_GAP: u16 = 1;
+const CLOCK_BOTTOM_MARGIN: u16 = 1;
 // When bottom-positioned widgets coexist with the widget row, the row keeps at
 // least this many rows so the columns stay usable.
 const MIN_WIDGET_ROW_HEIGHT: u16 = 8;
