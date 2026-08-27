@@ -331,28 +331,27 @@ impl ClockWidgets {
     }
 
     pub(super) fn popup_action_target(&self, key: char) -> Option<(usize, usize)> {
-        self.active_widget
+        let active = self
+            .active_widget
             .filter(|&index| self.widgets.get(index).is_some_and(|widget| widget.visible))
-            .and_then(|index| {
-                self.widgets[index]
-                    .popup_actions
-                    .iter()
-                    .position(|action| action.key == key)
-                    .map(|action_index| (index, action_index))
-            })
-            .or_else(|| {
-                self.widgets
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, widget)| widget.visible)
-                    .find_map(|(widget_index, widget)| {
-                        widget
-                            .popup_actions
-                            .iter()
-                            .position(|action| action.key == key)
-                            .map(|action_index| (widget_index, action_index))
-                    })
-            })
+            .and_then(|index| self.action_index(index, key).map(|action| (index, action)));
+        if active.is_some() {
+            return active;
+        }
+
+        // The active widget wins, so a key bound by two widgets goes to the one
+        // the pointer last touched. Falling back by index keeps the binding
+        // usable before the mouse has been anywhere.
+        (0..self.widgets.len())
+            .filter(|&index| self.widgets[index].visible)
+            .find_map(|index| self.action_index(index, key).map(|action| (index, action)))
+    }
+
+    fn action_index(&self, widget: usize, key: char) -> Option<usize> {
+        self.widgets[widget]
+            .popup_actions
+            .iter()
+            .position(|action| action.key == key)
     }
 }
 

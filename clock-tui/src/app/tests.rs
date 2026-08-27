@@ -8,6 +8,28 @@ use crate::config::{ClockWidgetConfig, ClockWidgetPopupActionConfig, WidgetPosit
 use clap::Parser;
 use ratatui::{buffer::Buffer, layout::Rect};
 
+/// An `App` already in clock mode with `clock` installed, which is the state
+/// `init_app` leaves behind and the only one the key handlers care about.
+fn app_in_clock_mode(clock: Clock, theme_state_path: Option<PathBuf>) -> App {
+    App {
+        mode: Some(Mode::Clock {
+            timezone: None,
+            no_date: false,
+            no_seconds: false,
+            millis: false,
+        }),
+        color: None,
+        size: None,
+        theme: None,
+        list_themes: false,
+        theme_state_path,
+        clock: Some(clock),
+        timer: None,
+        stopwatch: None,
+        countdown: None,
+    }
+}
+
 fn temporary_state_path() -> PathBuf {
     static NEXT_ID: AtomicU64 = AtomicU64::new(0);
     std::env::temp_dir()
@@ -103,23 +125,7 @@ fn uppercase_t_cycles_clock_theme_and_lowercase_t_does_not() {
         Vec::new(),
         vec!["default".to_string(), "nerv".to_string()],
     );
-    let mut app = App {
-        mode: Some(Mode::Clock {
-            timezone: None,
-            no_date: false,
-            no_seconds: false,
-            millis: false,
-        }),
-        color: None,
-        size: None,
-        theme: None,
-        list_themes: false,
-        theme_state_path: Some(state_path.clone()),
-        clock: Some(clock),
-        timer: None,
-        stopwatch: None,
-        countdown: None,
-    };
+    let mut app = app_in_clock_mode(clock, Some(state_path.clone()));
 
     app.on_key(KeyCode::Char('T'));
     let clock = app.clock.as_ref().expect("clock mode remains active");
@@ -157,23 +163,7 @@ fn z_toggles_the_clock_only_layout() {
         Vec::new(),
         vec!["default".to_string()],
     );
-    let mut app = App {
-        mode: Some(Mode::Clock {
-            timezone: None,
-            no_date: false,
-            no_seconds: false,
-            millis: false,
-        }),
-        color: None,
-        size: None,
-        theme: None,
-        list_themes: false,
-        theme_state_path: None,
-        clock: Some(clock),
-        timer: None,
-        stopwatch: None,
-        countdown: None,
-    };
+    let mut app = app_in_clock_mode(clock, None);
 
     assert!(app.clock.as_ref().unwrap().widgets_visible_for_test());
     app.on_key(KeyCode::Char('z'));
@@ -213,23 +203,7 @@ fn clock_routes_arbitrary_widget_popup_keys_and_escape_closes() {
     let area = Rect::new(0, 0, 80, 24);
     let mut buffer = Buffer::empty(area);
     clock.render(area, &mut buffer);
-    let mut app = App {
-        mode: Some(Mode::Clock {
-            timezone: None,
-            no_date: false,
-            no_seconds: false,
-            millis: false,
-        }),
-        color: None,
-        size: None,
-        theme: None,
-        list_themes: false,
-        theme_state_path: None,
-        clock: Some(clock),
-        timer: None,
-        stopwatch: None,
-        countdown: None,
-    };
+    let mut app = app_in_clock_mode(clock, None);
 
     assert!(app.open_widget_popup_action(KeyCode::Char('x')));
     assert!(app.has_widget_popup_open());
