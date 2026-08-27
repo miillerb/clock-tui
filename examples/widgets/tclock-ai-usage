@@ -12,10 +12,8 @@
 # --details prints ai-usagebar's own tooltip box, which is already a full panel
 # and suits a popup action.
 #
-# The `kimi` vendor is the API-key product (`KIMI_API_KEY`), not the Kimi CLI
-# "Kimi For Coding" subscription: the CLI authenticates by OAuth against
-# api.kimi.com/coding/v1 and exposes no quota endpoint, so a subscription-only
-# user gets a credentials error here no matter how the widget is configured.
+# The `kimi` vendor accepts either `KIMI_API_KEY` or the OAuth session written
+# by the Kimi Code CLI under ~/.kimi-code. The API key wins when both exist.
 #
 # Severity comes from ai-usagebar's `class` field rather than from thresholds
 # reinvented here, so the two stay in agreement about what "critical" means.
