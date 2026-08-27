@@ -142,48 +142,10 @@ impl Clock {
             .map(|text| text.lines().count() as u16)
             .unwrap_or(0);
 
-        struct Plan<'a> {
-            time_str: &'a str,
-            clock_area: Rect,
-            clock_size: u16,
-            widgets_area: Rect,
-            render_widgets: bool,
-        }
-
         let plan = if self.widgets.is_empty() || !self.widgets_visible {
-            let fits = text_fits(&full_time_str, self.size, area.width);
-            let use_short = self.show_secs && !self.show_millis && !fits;
-            Plan {
-                time_str: if use_short {
-                    short_time_str.as_str()
-                } else {
-                    full_time_str.as_str()
-                },
-                clock_area: area,
-                clock_size: self.size,
-                widgets_area: area,
-                render_widgets: false,
-            }
+            self.plan_without_widgets(area, &full_time_str, &short_time_str)
         } else {
-            let layout = clock_widgets_layout(area, full_time_str.chars().count(), header_lines);
-            let fits = text_fits(&full_time_str, layout.clock_size, layout.clock_area.width);
-            let use_short = self.show_secs && !self.show_millis && !fits;
-            let layout = if use_short {
-                clock_widgets_layout(area, short_time_str.chars().count(), header_lines)
-            } else {
-                layout
-            };
-            Plan {
-                time_str: if use_short {
-                    short_time_str.as_str()
-                } else {
-                    full_time_str.as_str()
-                },
-                clock_area: layout.clock_area,
-                clock_size: layout.clock_size,
-                widgets_area: layout.widgets_area,
-                render_widgets: true,
-            }
+            self.plan_with_widgets(area, header_lines, &full_time_str, &short_time_str)
         };
 
         self.render_clock(plan.clock_area, buf, plan.time_str, header, plan.clock_size);
@@ -196,6 +158,82 @@ impl Clock {
         let theme = self.current_theme();
         self.widgets.render_theme_popup(area, buf, theme);
     }
+
+    /// Layout without widgets: the clock owns the whole area at the configured
+    /// size, so only the string can change.
+    fn plan_without_widgets<'a>(
+        &self,
+        area: Rect,
+        full_time_str: &'a str,
+        short_time_str: &'a str,
+    ) -> ClockRenderPlan<'a> {
+        ClockRenderPlan {
+            time_str: self.time_str_for(area.width, self.size, full_time_str, short_time_str),
+            clock_area: area,
+            clock_size: self.size,
+            widgets_area: area,
+            render_widgets: false,
+        }
+    }
+
+    /// Layout with widgets: the string is chosen first, then the layout is
+    /// recomputed for it, because dropping the seconds frees width the clock
+    /// can spend on a larger font.
+    fn plan_with_widgets<'a>(
+        &self,
+        area: Rect,
+        header_lines: u16,
+        full_time_str: &'a str,
+        short_time_str: &'a str,
+    ) -> ClockRenderPlan<'a> {
+        let layout = clock_widgets_layout(area, full_time_str.chars().count(), header_lines);
+        let time_str = self.time_str_for(
+            layout.clock_area.width,
+            layout.clock_size,
+            full_time_str,
+            short_time_str,
+        );
+        let layout = if std::ptr::eq(time_str, full_time_str) {
+            layout
+        } else {
+            clock_widgets_layout(area, time_str.chars().count(), header_lines)
+        };
+
+        ClockRenderPlan {
+            time_str,
+            clock_area: layout.clock_area,
+            clock_size: layout.clock_size,
+            widgets_area: layout.widgets_area,
+            render_widgets: true,
+        }
+    }
+
+    /// Picks the longest form that fits. Milliseconds are an explicit request
+    /// for precision and are never dropped; seconds are.
+    fn time_str_for<'a>(
+        &self,
+        width: u16,
+        size: u16,
+        full_time_str: &'a str,
+        short_time_str: &'a str,
+    ) -> &'a str {
+        let droppable = self.show_secs && !self.show_millis;
+        if droppable && !text_fits(full_time_str, size, width) {
+            short_time_str
+        } else {
+            full_time_str
+        }
+    }
+}
+
+/// What `render` decided to draw, so the decision is made once and the drawing
+/// reads it instead of recomputing it per branch.
+struct ClockRenderPlan<'a> {
+    time_str: &'a str,
+    clock_area: Rect,
+    clock_size: u16,
+    widgets_area: Rect,
+    render_widgets: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

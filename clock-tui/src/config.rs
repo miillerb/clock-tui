@@ -253,6 +253,18 @@ struct RuntimeState {
 /// Candidate locations for one of tclock's files, highest priority first.
 /// Shared by config.toml and theme.toml so a user who moved one never has to
 /// discover that the other looks somewhere else.
+/// The real-environment entry point to the path resolver. Kept beside it so
+/// config.toml, theme.toml and state.toml cannot drift into asking different
+/// directories.
+fn tclock_paths(file_name: &str) -> Vec<PathBuf> {
+    tclock_paths_from_dirs(
+        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
+        dirs::home_dir(),
+        dirs::config_dir(),
+        file_name,
+    )
+}
+
 fn tclock_paths_from_dirs(
     xdg_config_home: Option<PathBuf>,
     home_dir: Option<PathBuf>,
@@ -318,25 +330,8 @@ pub struct ThemeFile {
 }
 
 impl ThemeFile {
-    fn theme_paths_from_dirs(
-        xdg_config_home: Option<PathBuf>,
-        home_dir: Option<PathBuf>,
-        native_config_dir: Option<PathBuf>,
-    ) -> Vec<PathBuf> {
-        tclock_paths_from_dirs(
-            xdg_config_home,
-            home_dir,
-            native_config_dir,
-            THEME_FILE_NAME,
-        )
-    }
-
     pub fn theme_paths() -> Vec<PathBuf> {
-        Self::theme_paths_from_dirs(
-            std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
-            dirs::home_dir(),
-            dirs::config_dir(),
-        )
+        tclock_paths(THEME_FILE_NAME)
     }
 
     /// Missing theme.toml is not an error: the built-in themes are the whole
@@ -359,19 +354,6 @@ impl ThemeFile {
 }
 
 impl Config {
-    fn config_paths_from_dirs(
-        xdg_config_home: Option<PathBuf>,
-        home_dir: Option<PathBuf>,
-        native_config_dir: Option<PathBuf>,
-    ) -> Vec<PathBuf> {
-        tclock_paths_from_dirs(
-            xdg_config_home,
-            home_dir,
-            native_config_dir,
-            CONFIG_FILE_NAME,
-        )
-    }
-
     /// Ordered list of locations to look for the config file, highest priority
     /// first. An absolute `$XDG_CONFIG_HOME` and `~/.config` are honored on
     /// every platform (so the same `~/.config/tclock/config.toml` works on
@@ -380,11 +362,7 @@ impl Config {
     /// existing setups. Duplicates are removed so the same file is never read
     /// twice.
     pub fn config_paths() -> Vec<PathBuf> {
-        Self::config_paths_from_dirs(
-            std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
-            dirs::home_dir(),
-            dirs::config_dir(),
-        )
+        tclock_paths(CONFIG_FILE_NAME)
     }
 
     /// The config path tclock reads: the first candidate that exists, or the
@@ -557,10 +535,11 @@ mod tests {
         let root = std::env::current_dir().unwrap();
         let xdg = root.join("xdg");
         let home = root.join("home");
-        let paths = Config::config_paths_from_dirs(
+        let paths = tclock_paths_from_dirs(
             Some(xdg.clone()),
             Some(home.clone()),
             Some(xdg.clone()),
+            CONFIG_FILE_NAME,
         );
 
         assert_eq!(
@@ -577,10 +556,11 @@ mod tests {
         let root = std::env::current_dir().unwrap();
         let home = root.join("home");
         let native = root.join("native");
-        let paths = Config::config_paths_from_dirs(
+        let paths = tclock_paths_from_dirs(
             Some(PathBuf::from("relative")),
             Some(home.clone()),
             Some(native.clone()),
+            CONFIG_FILE_NAME,
         );
 
         assert_eq!(
@@ -618,10 +598,14 @@ mod theme_file_tests {
         let xdg = root.join("xdg");
         let home = root.join("home");
 
-        let config_paths =
-            Config::config_paths_from_dirs(Some(xdg.clone()), Some(home.clone()), None);
+        let config_paths = tclock_paths_from_dirs(
+            Some(xdg.clone()),
+            Some(home.clone()),
+            None,
+            CONFIG_FILE_NAME,
+        );
         let theme_paths =
-            ThemeFile::theme_paths_from_dirs(Some(xdg.clone()), Some(home.clone()), None);
+            tclock_paths_from_dirs(Some(xdg.clone()), Some(home.clone()), None, THEME_FILE_NAME);
 
         // Same directories, same order, same dedup: only the file name differs.
         assert_eq!(config_paths.len(), theme_paths.len());

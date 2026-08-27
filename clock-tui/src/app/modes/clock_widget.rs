@@ -654,12 +654,7 @@ impl ClockWidgets {
                 .split(row_area);
 
             for (&index, chunk) in row_indices.iter().take(row_count).zip(chunks.iter()) {
-                let viewport = padded_widget_area(*chunk);
-                self.viewports[index] = viewport;
-                let widget = &mut self.widgets[index];
-                widget.set_viewport_width(viewport.width);
-                widget.visible = true;
-                widget.render(viewport, buf, theme);
+                self.render_widget_in(index, padded_widget_area(*chunk), buf, theme);
             }
         }
 
@@ -674,13 +669,25 @@ impl ClockWidgets {
                 height,
             };
             bottom_y = bottom_y.saturating_add(height);
-            let viewport = padded_widget_area(band);
-            self.viewports[index] = viewport;
-            let widget = &mut self.widgets[index];
-            widget.set_viewport_width(viewport.width);
-            widget.visible = true;
-            widget.render(viewport, buf, theme);
+            self.render_widget_in(index, padded_widget_area(band), buf, theme);
         }
+    }
+
+    /// Places one widget in its viewport. Recording the viewport is what makes
+    /// mouse scrolling and the width handed to the subprocess agree with what
+    /// was actually drawn.
+    fn render_widget_in(
+        &mut self,
+        index: usize,
+        viewport: Rect,
+        buf: &mut Buffer,
+        theme: ClockTheme,
+    ) {
+        self.viewports[index] = viewport;
+        let widget = &mut self.widgets[index];
+        widget.set_viewport_width(viewport.width);
+        widget.visible = true;
+        widget.render(viewport, buf, theme);
     }
 
     pub(crate) fn render_popup(
@@ -927,11 +934,7 @@ impl ClockWidget {
     }
 
     fn scroll_by(&mut self, delta: i16) {
-        if delta.is_negative() {
-            self.scroll = self.scroll.saturating_sub(delta.unsigned_abs());
-        } else {
-            self.scroll = self.scroll.saturating_add(delta as u16);
-        }
+        self.scroll = scrolled_by(self.scroll, delta);
     }
 
     fn clamp_scroll(&mut self, area: Rect) {
@@ -957,11 +960,7 @@ impl ClockWidget {
 
 impl WidgetPopup {
     fn scroll_by(&mut self, delta: i16) {
-        if delta.is_negative() {
-            self.scroll = self.scroll.saturating_sub(delta.unsigned_abs());
-        } else {
-            self.scroll = self.scroll.saturating_add(delta as u16);
-        }
+        self.scroll = scrolled_by(self.scroll, delta);
     }
 
     fn clamp_scroll(&mut self, area: Rect) {
@@ -1106,6 +1105,17 @@ fn bottom_widget_height(title: &str, output: &str, band_width: u16) -> u16 {
     let x_padding = u16::from(band_width > 2);
     let content_width = band_width.saturating_sub(x_padding * 2).max(1);
     widget_text_height(title, output, content_width).saturating_add(2)
+}
+
+/// Applies a signed scroll delta without wrapping past either end. Both the
+/// widget and the popup scroll this way, and a difference between them would
+/// show up as the mouse wheel behaving differently inside a popup.
+fn scrolled_by(scroll: u16, delta: i16) -> u16 {
+    if delta.is_negative() {
+        scroll.saturating_sub(delta.unsigned_abs())
+    } else {
+        scroll.saturating_add(delta as u16)
+    }
 }
 
 fn padded_widget_area(area: Rect) -> Rect {
@@ -1431,54 +1441,14 @@ fn apply_sgr_sequence(mut style: Style, base_style: Style, sequence: &str) -> St
             49 => style.bg = base_style.bg,
             90..=97 => style = style.fg(ansi_color(values[idx] - 60, true)),
             100..=107 => style = style.bg(ansi_color(values[idx] - 70, true)),
-            38 if values.get(idx + 1) == Some(&5) => {
-                if let Some(color) = values
-                    .get(idx + 2)
-                    .and_then(|value| u8::try_from(*value).ok())
-                {
-                    style = style.fg(Color::Indexed(color));
-                    idx += 2;
-                }
-            }
-            38 if values.get(idx + 1) == Some(&2) => {
-                if let (Some(r), Some(g), Some(b)) = (
-                    values
-                        .get(idx + 2)
-                        .and_then(|value| u8::try_from(*value).ok()),
-                    values
-                        .get(idx + 3)
-                        .and_then(|value| u8::try_from(*value).ok()),
-                    values
-                        .get(idx + 4)
-                        .and_then(|value| u8::try_from(*value).ok()),
-                ) {
-                    style = style.fg(Color::Rgb(r, g, b));
-                    idx += 4;
-                }
-            }
-            48 if values.get(idx + 1) == Some(&5) => {
-                if let Some(color) = values
-                    .get(idx + 2)
-                    .and_then(|value| u8::try_from(*value).ok())
-                {
-                    style = style.bg(Color::Indexed(color));
-                    idx += 2;
-                }
-            }
-            48 if values.get(idx + 1) == Some(&2) => {
-                if let (Some(r), Some(g), Some(b)) = (
-                    values
-                        .get(idx + 2)
-                        .and_then(|value| u8::try_from(*value).ok()),
-                    values
-                        .get(idx + 3)
-                        .and_then(|value| u8::try_from(*value).ok()),
-                    values
-                        .get(idx + 4)
-                        .and_then(|value| u8::try_from(*value).ok()),
-                ) {
-                    style = style.bg(Color::Rgb(r, g, b));
-                    idx += 4;
+            38 | 48 => {
+                if let Some((color, consumed)) = extended_sgr_color(&values, idx) {
+                    style = if values[idx] == 38 {
+                        style.fg(color)
+                    } else {
+                        style.bg(color)
+                    };
+                    idx += consumed;
                 }
             }
             _ => {}
@@ -1487,6 +1457,24 @@ fn apply_sgr_sequence(mut style: Style, base_style: Style, sequence: &str) -> St
     }
 
     style
+}
+
+/// Reads the color of an extended SGR sequence — `38`/`48` followed by `5;n`
+/// (256-color) or `2;r;g;b` (truecolor) — and reports how many extra values it
+/// consumed. Foreground and background differ only in which one they are, so
+/// they share this.
+fn extended_sgr_color(values: &[u16], idx: usize) -> Option<(Color, usize)> {
+    let byte_at = |offset: usize| {
+        values
+            .get(idx + offset)
+            .and_then(|value| u8::try_from(*value).ok())
+    };
+
+    match values.get(idx + 1) {
+        Some(&5) => Some((Color::Indexed(byte_at(2)?), 2)),
+        Some(&2) => Some((Color::Rgb(byte_at(2)?, byte_at(3)?, byte_at(4)?), 4)),
+        _ => None,
+    }
 }
 
 fn remove_sgr_modifier(mut style: Style, modifier: Modifier) -> Style {

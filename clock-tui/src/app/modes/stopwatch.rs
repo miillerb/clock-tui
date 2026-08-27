@@ -65,9 +65,11 @@ impl Pause for Stopwatch {
         }
     }
 
-    fn resume(&mut self) {
-        if self.started_at.is_none() {
-            self.started_at = Some(Instant::now());
-        }
+    fn started_at(&self) -> Option<Instant> {
+        self.started_at
+    }
+
+    fn set_started_at(&mut self, started_at: Option<Instant>) {
+        self.started_at = started_at;
     }
 }

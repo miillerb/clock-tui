@@ -122,82 +122,83 @@ fn execute(execute: &[String]) -> String {
     }
 }
 
+impl Timer {
+    /// The title of the duration currently counting down, or none when no
+    /// titles were configured. The last title covers every extra duration.
+    fn header_for(&self, idx: usize) -> Option<String> {
+        (!self.titles.is_empty()).then(|| self.titles[min(idx, self.titles.len() - 1)].clone())
+    }
+
+    /// The pause marker outranks the execute result: while paused, what the
+    /// user needs to see is that the timer is not running.
+    fn footer(&self) -> Option<String> {
+        if self.is_paused() {
+            Some(PAUSED_FOOTER.to_string())
+        } else {
+            self.execute_result.borrow().clone()
+        }
+    }
+
+    fn draw_time(&self, area: Rect, buf: &mut Buffer, time: Duration, idx: usize, style: Style) {
+        let font = BricksFont::new(self.size);
+        let text = ClockText::new(format_duration(time, self.format), &font, style);
+        render_centered(
+            area,
+            buf,
+            &text,
+            self.header_for(idx),
+            self.footer(),
+            Style::default(),
+        );
+    }
+
+    /// Runs the configured `--execute` command once, the first time the timer
+    /// goes negative. The empty string marks "already ran" for a timer without
+    /// a command, so the check stays a single `is_none`.
+    fn run_execute_once(&self) {
+        if self.execute_result.borrow().is_some() {
+            return;
+        }
+        let result = if self.execute.is_empty() {
+            String::new()
+        } else {
+            execute(&self.execute)
+        };
+        *self.execute_result.borrow_mut() = Some(result);
+    }
+
+    fn fill(area: Rect, buf: &mut Buffer, style: Style) {
+        for y in area.top()..area.bottom() {
+            for x in area.left()..area.right() {
+                buf[(x, y)].set_style(style);
+            }
+        }
+    }
+
+    /// Past zero the screen flashes, and the elapsed time is drawn in black on
+    /// the lit background so it stays readable through the bright phase.
+    fn render_expired(&self, area: Rect, buf: &mut Buffer, remaining: Duration, idx: usize) {
+        self.run_execute_once();
+
+        let lit = should_flash(remaining);
+        *self.flash_state.borrow_mut() = lit;
+        let background = if lit { Color::Green } else { Color::Black };
+        Self::fill(area, buf, Style::default().bg(background));
+
+        if lit {
+            self.draw_time(area, buf, -remaining, idx, self.style.fg(Color::Black));
+        }
+    }
+}
+
 impl Widget for &Timer {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let (remaining_time, idx) = self.remaining_time();
 
         if remaining_time < Duration::zero() {
-            if self.execute_result.borrow().is_none() {
-                if !self.execute.is_empty() {
-                    let result = execute(&self.execute);
-                    *self.execute_result.borrow_mut() = Some(result);
-                } else {
-                    *self.execute_result.borrow_mut() = Some("".to_owned())
-                }
-            }
-
-            // Flash the screen when timer is done
-            let should_flash = should_flash(remaining_time);
-            *self.flash_state.borrow_mut() = should_flash;
-
-            // Fill the entire area with the flash color
-            let flash_style = if *self.flash_state.borrow() {
-                Style::default().bg(Color::Green)
-            } else {
-                Style::default().bg(Color::Black)
-            };
-
-            // Fill the entire area with the flash color
-            for y in area.top()..area.bottom() {
-                for x in area.left()..area.right() {
-                    buf[(x, y)].set_style(flash_style);
-                }
-            }
-
-            // Only render the text during the visible phase
-            if should_flash {
-                let elapsed_time = -remaining_time; // Make the time positive
-                let time_str = format_duration(elapsed_time, self.format);
-                let header = if self.titles.is_empty() {
-                    None
-                } else {
-                    Some(self.titles[min(idx, self.titles.len() - 1)].clone())
-                };
-
-                let font = BricksFont::new(self.size);
-                let text = ClockText::new(
-                    time_str.as_str().to_string(),
-                    &font,
-                    self.style.fg(Color::Black), // Make text visible on green background
-                );
-
-                let footer = if self.is_paused() {
-                    Some(PAUSED_FOOTER.to_string())
-                } else {
-                    self.execute_result.borrow().clone()
-                };
-
-                render_centered(area, buf, &text, header, footer, Style::default());
-            }
+            self.render_expired(area, buf, remaining_time, idx);
         } else {
-            // Normal rendering logic when timer has not reached zero
-            let time_str = format_duration(remaining_time, self.format);
-            let header = if self.titles.is_empty() {
-                None
-            } else {
-                Some(self.titles[min(idx, self.titles.len() - 1)].clone())
-            };
-
-            let font = BricksFont::new(self.size);
-            let text = ClockText::new(time_str.as_str().to_string(), &font, self.style);
-
-            let footer = if self.is_paused() {
-                Some(PAUSED_FOOTER.to_string())
-            } else {
-                self.execute_result.borrow().clone()
-            };
-
-            render_centered(area, buf, &text, header, footer, Style::default());
+            self.draw_time(area, buf, remaining_time, idx, self.style);
         }
     }
 }
@@ -214,10 +215,12 @@ impl Pause for Timer {
         }
     }
 
-    fn resume(&mut self) {
-        if self.started_at.is_none() {
-            self.started_at = Some(Instant::now());
-        }
+    fn started_at(&self) -> Option<Instant> {
+        self.started_at
+    }
+
+    fn set_started_at(&mut self, started_at: Option<Instant>) {
+        self.started_at = started_at;
     }
 }
 
