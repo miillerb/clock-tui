@@ -5,8 +5,9 @@
 # built for Waybar and emits JSON carrying Pango markup. Neither travels: a
 # tclock widget wants plain text with ANSI on stdout. This script converts.
 #
-# Compact mode is one line per vendor. --details prints ai-usagebar's own
-# tooltip box, which is already a full panel, and suits a popup action.
+# Compact mode is a three-line plan summary sized to its tclock column.
+# --details prints ai-usagebar's own tooltip box, which is already a full panel
+# and suits a popup action.
 #
 # Severity comes from ai-usagebar's `class` field rather than from thresholds
 # reinvented here, so the two stay in agreement about what "critical" means.
@@ -19,7 +20,7 @@
 set -euo pipefail
 
 readonly DEFAULT_VENDORS="anthropic"
-readonly DEFAULT_WIDTH=46
+readonly DEFAULT_WIDTH=30
 
 # Role -> SGR color parameters: TITLE ACCENT MUTED ALERT OK
 theme_roles() {
@@ -61,8 +62,9 @@ strip_pango() {
 # neutral rather than guessing at a severity the tool did not claim.
 class_role() {
 	case "${1:-}" in
-	critical | warning) printf 'alert' ;;
-	ok | good | normal | "") printf 'ok' ;;
+	critical | high | warning) printf 'alert' ;;
+	mid) printf 'accent' ;;
+	low | ok | good | normal | "") printf 'ok' ;;
 	*) printf 'muted' ;;
 	esac
 }
@@ -75,12 +77,22 @@ class_marker() {
 	esac
 }
 
+class_badge() {
+	case "${1:-}" in
+	critical) printf 'limite' ;;
+	high | warning) printf 'alto' ;;
+	mid) printf 'moderado' ;;
+	low | ok | good | normal | "") printf 'ok' ;;
+	*) printf 'neutro' ;;
+	esac
+}
+
 # Per-vendor placeholders. ai-usagebar namespaces them, so one format string
 # cannot serve every vendor.
 vendor_format() {
 	case "${1,,}" in
-	anthropic) printf '%s' '{plan} · {session_pct}% sess · {weekly_pct}% sem' ;;
-	openai) printf '%s' '{oai_plan} · {oai_session_pct}% · {oai_session_reset}' ;;
+	anthropic) printf '%s' $'{plan}\t{session_pct}\t{session_reset}\t{weekly_pct}\t{weekly_reset}' ;;
+	openai) printf '%s' $'{oai_plan}\t{oai_session_pct}\t{oai_session_reset}\t{oai_weekly_pct}\t{oai_weekly_reset}' ;;
 	openrouter) printf '%s' '${or_balance} · hoje ${or_used_today}' ;;
 	zai) printf '%s' '{zai_plan} · {zai_session_pct}% · {zai_session_reset}' ;;
 	kimi) printf '%s' '{kimi_plan} · {kimi_window_pct}% · {kimi_window_reset}' ;;
@@ -88,6 +100,63 @@ vendor_format() {
 	cursor) printf '%s' '{cursor_plan} · {cursor_total_pct}% · {cursor_reset}' ;;
 	*) printf '%s' '{plan} · {session_pct}%' ;;
 	esac
+}
+
+render_metric() {
+	local -r label="$1" pct="$2" reset="$3"
+	local -ri width="$4"
+	local -r title_c="$5" accent_c="$6" muted_c="$7"
+	local tail padding
+	local -i tail_limit=$((width - 14))
+	((tail_limit < 2)) && tail_limit=2
+	if ((width >= 28)); then
+		tail="renova $reset"
+	else
+		tail="$reset"
+	fi
+	tail=$(truncate_title "$tail" "$tail_limit")
+	local -i gap=$((width - 12 - ${#tail}))
+	((gap < 2)) && gap=2
+	printf -v padding '%*s' "$gap" ''
+
+	printf '%s%s%s  %s%3d%%%s%s%s%s%s\n' \
+		"$(sgr_bold "$accent_c")" "$label" "$RESET" \
+		"$(sgr_bold "$title_c")" "$pct" "$RESET" "$padding" \
+		"$(sgr "$muted_c")" "$tail" "$RESET"
+}
+
+render_plan_usage() {
+	local -r text="$1" class="$2"
+	local -ri width="$3"
+	local -r title_c="$4" accent_c="$5" muted_c="$6" alert_c="$7" ok_c="$8"
+	local plan session_pct session_reset weekly_pct weekly_reset
+	IFS=$'\t' read -r plan session_pct session_reset weekly_pct weekly_reset <<<"$text"
+	[[ $session_pct =~ ^[0-9]+$ && $weekly_pct =~ ^[0-9]+$ ]] || return 1
+
+	local badge role badge_c padding
+	badge=$(class_badge "$class")
+	role=$(class_role "$class")
+	case "$role" in
+	alert) badge_c="$alert_c" ;;
+	accent) badge_c="$accent_c" ;;
+	ok) badge_c="$ok_c" ;;
+	*) badge_c="$muted_c" ;;
+	esac
+
+	local -i plan_limit=$((width - ${#badge} - 4))
+	((plan_limit < 2)) && plan_limit=2
+	plan=$(truncate_title "$plan" "$plan_limit")
+	local -i gap=$((width - ${#plan} - ${#badge}))
+	((gap < 2)) && gap=2
+	printf -v padding '%*s' "$gap" ''
+
+	printf '%s%s%s%s%s%s%s\n' \
+		"$(sgr_bold "$title_c")" "$plan" "$RESET" "$padding" \
+		"$(sgr_bold "$badge_c")" "$badge" "$RESET"
+	render_metric "Sessão" "$session_pct" "$session_reset" "$width" \
+		"$title_c" "$accent_c" "$muted_c"
+	render_metric "Semana" "$weekly_pct" "$weekly_reset" "$width" \
+		"$title_c" "$accent_c" "$muted_c"
 }
 
 truncate_title() {
@@ -111,9 +180,8 @@ render() {
 	local -ri width="$3" timeout_secs="$4"
 	local -r title_c="$5" accent_c="$6" muted_c="$7" alert_c="$8" ok_c="$9"
 
-	printf '%sAI usage%s\n' "$(sgr_bold "$title_c")" "$RESET"
-
 	local vendor payload text tooltip class role color marker line
+	local -i rendered_panels=0
 	for vendor in $vendors; do
 		payload=$(fetch_vendor "$vendor" "$timeout_secs")
 
@@ -128,14 +196,23 @@ render() {
 
 		if [[ $mode == details ]]; then
 			tooltip=$(printf '%s' "$payload" | jq -r '.tooltip // ""' | strip_pango)
-			printf '  %s%s%s\n' "$(sgr_bold "$accent_c")" "$vendor" "$RESET"
 			[[ -n $tooltip ]] && printf '%s\n' "$tooltip"
 			continue
+		fi
+
+		if [[ ${vendor,,} =~ ^(anthropic|openai)$ ]]; then
+			((rendered_panels > 0)) && printf '\n'
+			if render_plan_usage \
+				"$text" "$class" "$width" "$title_c" "$accent_c" "$muted_c" "$alert_c" "$ok_c"; then
+				rendered_panels=$((rendered_panels + 1))
+				continue
+			fi
 		fi
 
 		role=$(class_role "$class")
 		case "$role" in
 		alert) color="$alert_c" ;;
+		accent) color="$accent_c" ;;
 		ok) color="$ok_c" ;;
 		*) color="$muted_c" ;;
 		esac
@@ -173,6 +250,7 @@ self_test() {
 
 	check "class: critical vira alert" "$(class_role critical)" "alert"
 	check "class: warning vira alert" "$(class_role warning)" "alert"
+	check "class: mid vira accent" "$(class_role mid)" "accent"
 	check "class: ok vira ok" "$(class_role ok)" "ok"
 	check "class: vazio vira ok" "$(class_role "")" "ok"
 	# Uma classe nova do ai-usagebar nao deve virar alarme por acidente.
@@ -181,9 +259,15 @@ self_test() {
 	check "marker: critical" "$(class_marker critical)" "!!"
 	check "marker: warning" "$(class_marker warning)" "! "
 	check "marker: normal" "$(class_marker ok)" "· "
+	check "badge: critical" "$(class_badge critical)" "limite"
+	check "badge: warning" "$(class_badge warning)" "alto"
+	check "badge: mid" "$(class_badge mid)" "moderado"
+	check "badge: normal" "$(class_badge ok)" "ok"
 
 	check "format: anthropic usa placeholders proprios" \
-		"$(vendor_format anthropic)" '{plan} · {session_pct}% sess · {weekly_pct}% sem'
+		"$(vendor_format anthropic)" $'{plan}\t{session_pct}\t{session_reset}\t{weekly_pct}\t{weekly_reset}'
+	check "format: openai usa placeholders proprios" \
+		"$(vendor_format openai)" $'{oai_plan}\t{oai_session_pct}\t{oai_session_reset}\t{oai_weekly_pct}\t{oai_weekly_reset}'
 	check "format: openrouter usa os do or_" \
 		"$(vendor_format openrouter)" '${or_balance} · hoje ${or_used_today}'
 	check "format: vendor desconhecido cai no generico" \
@@ -193,6 +277,17 @@ self_test() {
 	check "truncate: cabe" "$(truncate_title "abc" 5)" "abc"
 	check "truncate: corta" "$(truncate_title "abcdefghij" 5)" "abcd…"
 	check "truncate: multibyte" "$(truncate_title "ãéíóú" 3)" "ãé…"
+
+	local compact
+	compact=$(render_plan_usage $'Max 5x\t100\t2h 26m\t69\t2h 36m' critical 30 \
+		'38;5;252' '38;5;39' '38;5;245' '38;5;214' '38;5;42')
+	check "compacto: sem cabecalho redundante" \
+		"$(printf '%s\n' "$compact" | sed $'s/\033\\[[0-9;]*m//g' | wc -l)" "3"
+	check "compacto: estado textual" \
+		"$(printf '%s' "$compact" | sed $'s/\033\\[[0-9;]*m//g' | sed -n '1p')" \
+		"Max 5x                  limite"
+	check "compacto: linhas respeitam 30 colunas" \
+		"$(printf '%s\n' "$compact" | sed $'s/\033\\[[0-9;]*m//g' | sed -n '2p' | wc -m)" "31"
 
 	check "tema flexoki e truecolor" "$(theme_roles flexoki)" \
 		"38;2;206;205;195 38;2;67;133;190 38;2;135;133;128 38;2;218;112;44 38;2;58;169;159"
@@ -225,7 +320,7 @@ Uso: tclock-ai-usage [opcoes]
 
   --vendor NAME    vendor do ai-usagebar (repetivel; default: anthropic,
                    ou $TCLOCK_AI_USAGE_VENDORS separado por espaco)
-  --width N        largura da coluna para truncar (default 46)
+  --width N        largura da coluna para alinhar (default 30)
   --timeout N      timeout por vendor, em segundos (default 20)
   --theme NAME     default, evangelion, nerv ou flexoki. Precedencia: --theme,
                    $TCLOCK_AI_USAGE_THEME, $TCLOCK_WIDGET_THEME, default
