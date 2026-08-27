@@ -5,9 +5,17 @@
 # built for Waybar and emits JSON carrying Pango markup. Neither travels: a
 # tclock widget wants plain text with ANSI on stdout. This script converts.
 #
-# Compact mode is a three-line plan summary sized to its tclock column.
+# Compact mode is a three-line plan summary sized to its tclock column, for the
+# vendors that expose a session/window quota alongside a weekly one — anthropic,
+# openai and kimi. Every other vendor keeps the one-line form, because a panel
+# with a blank second metric reads as a broken panel.
 # --details prints ai-usagebar's own tooltip box, which is already a full panel
 # and suits a popup action.
+#
+# The `kimi` vendor is the API-key product (`KIMI_API_KEY`), not the Kimi CLI
+# "Kimi For Coding" subscription: the CLI authenticates by OAuth against
+# api.kimi.com/coding/v1 and exposes no quota endpoint, so a subscription-only
+# user gets a credentials error here no matter how the widget is configured.
 #
 # Severity comes from ai-usagebar's `class` field rather than from thresholds
 # reinvented here, so the two stay in agreement about what "critical" means.
@@ -95,7 +103,7 @@ vendor_format() {
 	openai) printf '%s' $'{oai_plan}\t{oai_session_pct}\t{oai_session_reset}\t{oai_weekly_pct}\t{oai_weekly_reset}' ;;
 	openrouter) printf '%s' '${or_balance} · hoje ${or_used_today}' ;;
 	zai) printf '%s' '{zai_plan} · {zai_session_pct}% · {zai_session_reset}' ;;
-	kimi) printf '%s' '{kimi_plan} · {kimi_window_pct}% · {kimi_window_reset}' ;;
+	kimi) printf '%s' $'{kimi_plan}\t{kimi_window_pct}\t{kimi_window_reset}\t{kimi_weekly_pct}\t{kimi_weekly_reset}' ;;
 	minimax) printf '%s' '{minimax_plan} · {minimax_session_pct}% · {minimax_session_reset}' ;;
 	cursor) printf '%s' '{cursor_plan} · {cursor_total_pct}% · {cursor_reset}' ;;
 	*) printf '%s' '{plan} · {session_pct}%' ;;
@@ -200,7 +208,7 @@ render() {
 			continue
 		fi
 
-		if [[ ${vendor,,} =~ ^(anthropic|openai)$ ]]; then
+		if [[ ${vendor,,} =~ ^(anthropic|openai|kimi)$ ]]; then
 			((rendered_panels > 0)) && printf '\n'
 			if render_plan_usage \
 				"$text" "$class" "$width" "$title_c" "$accent_c" "$muted_c" "$alert_c" "$ok_c"; then
@@ -268,6 +276,8 @@ self_test() {
 		"$(vendor_format anthropic)" $'{plan}\t{session_pct}\t{session_reset}\t{weekly_pct}\t{weekly_reset}'
 	check "format: openai usa placeholders proprios" \
 		"$(vendor_format openai)" $'{oai_plan}\t{oai_session_pct}\t{oai_session_reset}\t{oai_weekly_pct}\t{oai_weekly_reset}'
+	check "format: kimi mapeia janela de 5h para sessao" \
+		"$(vendor_format kimi)" $'{kimi_plan}\t{kimi_window_pct}\t{kimi_window_reset}\t{kimi_weekly_pct}\t{kimi_weekly_reset}'
 	check "format: openrouter usa os do or_" \
 		"$(vendor_format openrouter)" '${or_balance} · hoje ${or_used_today}'
 	check "format: vendor desconhecido cai no generico" \
