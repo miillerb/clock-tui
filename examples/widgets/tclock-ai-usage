@@ -332,7 +332,7 @@ EOF
 
 main() {
 	local vendors="${TCLOCK_AI_USAGE_VENDORS:-$DEFAULT_VENDORS}" theme_arg="" mode=compact
-	local -i width=$DEFAULT_WIDTH timeout_secs=20
+	local -i width=${TCLOCK_WIDGET_WIDTH:-$DEFAULT_WIDTH} timeout_secs=20
 	local vendors_from_flags=""
 
 	while (($# > 0)); do

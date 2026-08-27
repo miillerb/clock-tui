@@ -18,7 +18,7 @@
 set -euo pipefail
 
 readonly DEFAULT_MAX=12
-readonly DEFAULT_WIDTH=46
+readonly DEFAULT_WIDTH=30
 
 # Role -> SGR color parameters, per theme, in the order:
 #   TITLE ACCENT MUTED ALERT OK
@@ -227,7 +227,7 @@ EOF
 
 main() {
 	local owner="${TCLOCK_GH_PENDING_OWNER:-}" theme_arg="" mode=compact
-	local -i max=$DEFAULT_MAX width=$DEFAULT_WIDTH
+	local -i max=$DEFAULT_MAX width=${TCLOCK_WIDGET_WIDTH:-$DEFAULT_WIDTH}
 
 	while (($# > 0)); do
 		case "$1" in

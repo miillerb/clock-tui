@@ -54,6 +54,7 @@ const MIN_WIDGET_ROW_HEIGHT: u16 = 8;
 // rendering an unusable sliver.
 const MIN_BOTTOM_WIDGET_HEIGHT: u16 = 3;
 const WIDGET_THEME_ENV: &str = "TCLOCK_WIDGET_THEME";
+const WIDGET_WIDTH_ENV: &str = "TCLOCK_WIDGET_WIDTH";
 const POPUP_MAX_WIDTH: u16 = 110;
 const POPUP_MAX_HEIGHT: u16 = 30;
 const POPUP_MARGIN: u16 = 2;
@@ -325,6 +326,7 @@ struct ClockWidget {
     scroll: u16,
     next_run: Instant,
     rerun_requested: bool,
+    viewport_width: u16,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -387,6 +389,7 @@ impl ClockWidgets {
                     scroll: 0,
                     next_run: now,
                     rerun_requested: false,
+                    viewport_width: 0,
                     handle: None,
                 }
             })
@@ -490,11 +493,12 @@ impl ClockWidgets {
             let command = widget.command.clone();
             let timeout = widget.timeout;
             let theme = theme.clone();
+            let viewport_width = (widget.viewport_width > 0).then_some(widget.viewport_width);
             let tx = self.tx.clone();
             let cancel = self.cancel.clone();
 
             widget.handle = Some(thread::spawn(move || {
-                let output = run_command(command, timeout, cancel, theme);
+                let output = run_command(command, timeout, cancel, theme, viewport_width);
                 let _ = tx.send(WidgetMessage { index, output });
             }));
         }
@@ -653,6 +657,7 @@ impl ClockWidgets {
                 let viewport = padded_widget_area(*chunk);
                 self.viewports[index] = viewport;
                 let widget = &mut self.widgets[index];
+                widget.set_viewport_width(viewport.width);
                 widget.visible = true;
                 widget.render(viewport, buf, theme);
             }
@@ -672,6 +677,7 @@ impl ClockWidgets {
             let viewport = padded_widget_area(band);
             self.viewports[index] = viewport;
             let widget = &mut self.widgets[index];
+            widget.set_viewport_width(viewport.width);
             widget.visible = true;
             widget.render(viewport, buf, theme);
         }
@@ -764,6 +770,7 @@ impl ClockWidgets {
         let title = popup_title(widget, action);
         let command = action.command.clone();
         let timeout = action.timeout;
+        let viewport_width = (widget.viewport_width > 0).then_some(widget.viewport_width);
         let theme = self.current_theme().to_string();
         let tx = self.popup_tx.clone();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -778,7 +785,7 @@ impl ClockWidgets {
         self.popup_viewport = Rect::default();
         self.popup_cancel = Some(cancel.clone());
         self.popup_handle = Some(thread::spawn(move || {
-            let output = run_command(command, timeout, cancel, theme);
+            let output = run_command(command, timeout, cancel, theme, viewport_width);
             let _ = tx.send(PopupMessage {
                 widget_index,
                 action_index,
@@ -896,6 +903,18 @@ impl Drop for ClockWidgets {
 }
 
 impl ClockWidget {
+    fn set_viewport_width(&mut self, width: u16) {
+        if self.viewport_width == width {
+            return;
+        }
+        self.viewport_width = width;
+        if self.running {
+            self.rerun_requested = true;
+        } else {
+            self.next_run = Instant::now();
+        }
+    }
+
     fn render(&mut self, area: Rect, buf: &mut Buffer, theme: ClockTheme) {
         self.clamp_scroll(area);
         let title = self.title();
@@ -1144,6 +1163,7 @@ fn run_command(
     timeout: Duration,
     cancel: Arc<AtomicBool>,
     theme: String,
+    viewport_width: Option<u16>,
 ) -> String {
     if command.is_empty() {
         return "[error] missing command".to_string();
@@ -1155,6 +1175,9 @@ fn run_command(
         .env(WIDGET_THEME_ENV, theme)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some(width) = viewport_width {
+        child_command.env(WIDGET_WIDTH_ENV, width.to_string());
+    }
 
     #[cfg(unix)]
     {
@@ -2015,19 +2038,20 @@ mod tests {
     }
 
     #[test]
-    fn command_receives_current_widget_theme_env() {
+    fn command_receives_current_widget_environment() {
         let output = run_command(
             vec![
                 "sh".to_string(),
                 "-c".to_string(),
-                "printf %s \"$TCLOCK_WIDGET_THEME\"".to_string(),
+                "printf '%s:%s' \"$TCLOCK_WIDGET_THEME\" \"$TCLOCK_WIDGET_WIDTH\"".to_string(),
             ],
             DEFAULT_TIMEOUT,
             Arc::new(AtomicBool::new(false)),
             "nerv".to_string(),
+            Some(30),
         );
 
-        assert_eq!(output, "nerv");
+        assert_eq!(output, "nerv:30");
     }
 
     #[cfg(unix)]
