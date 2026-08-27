@@ -6,14 +6,25 @@
 //! narrow.
 
 use std::path::Path;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
 
+use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
+use ratatui::text::{Line, Text};
+use ratatui::widgets::{Block, Clear, Paragraph, Widget, Wrap};
 
+use super::ansi::ansi_lines;
+use super::command::run_command;
 use super::layout::widget_text_height;
+use super::theme::ClockTheme;
+use super::ClockWidgets;
 use super::{
     duration_or_default, scrolled_by, ClockWidget, ClockWidgetPopupActionConfig, DEFAULT_TIMEOUT,
-    POPUP_MARGIN, POPUP_MAX_HEIGHT, POPUP_MAX_WIDTH, THEME_POPUP_HEIGHT, THEME_POPUP_MARGIN,
+    POPUP_MARGIN, POPUP_MAX_HEIGHT, POPUP_MAX_WIDTH, THEME_POPUP_DURATION, THEME_POPUP_HEIGHT,
+    THEME_POPUP_MARGIN,
 };
 
 #[derive(Clone)]
@@ -153,6 +164,195 @@ pub(super) fn top_right_popup_area(area: Rect, content_width: usize) -> Rect {
         y: area.y.saturating_add(THEME_POPUP_MARGIN),
         width,
         height: THEME_POPUP_HEIGHT,
+    }
+}
+
+impl ClockWidgets {
+    /// Accepts a popup result only for the popup still open, so a result from
+    /// one closed in the meantime cannot appear over its replacement.
+    pub(super) fn collect_popup_result(&mut self) {
+        let mut finished = false;
+
+        while let Ok(message) = self.popup_rx.try_recv() {
+            let Some(popup) = self.popup.as_mut() else {
+                continue;
+            };
+            if popup.widget_index != message.widget_index
+                || popup.action_index != message.action_index
+            {
+                continue;
+            }
+            popup.output = message.output;
+            popup.clamp_scroll(self.popup_viewport);
+            finished = true;
+        }
+
+        if finished {
+            if let Some(handle) = self.popup_handle.take() {
+                let _ = handle.join();
+            }
+            self.popup_cancel = None;
+        }
+    }
+
+    pub(crate) fn render_popup(
+        &mut self,
+        terminal_area: Rect,
+        buf: &mut Buffer,
+        theme: ClockTheme,
+    ) {
+        let Some(popup) = self.popup.as_mut() else {
+            self.popup_viewport = Rect::default();
+            return;
+        };
+        let area = centered_popup_area(terminal_area);
+        if area.width == 0 || area.height == 0 {
+            self.popup_viewport = Rect::default();
+            return;
+        }
+
+        Clear.render(area, buf);
+        let block = Block::bordered()
+            .title(format!(" {} ", popup.title))
+            .title_style(theme.widget_title_style)
+            .title_bottom(" Esc close · ↑/↓ scroll ")
+            .style(theme.widget_style);
+        let inner = block.inner(area);
+        self.popup_viewport = inner;
+        popup.clamp_scroll(inner);
+        block.render(area, buf);
+
+        Paragraph::new(Text::from(ansi_lines(&popup.output, theme.widget_style)))
+            .style(theme.widget_style)
+            .scroll((popup.scroll, 0))
+            .wrap(Wrap { trim: false })
+            .render(inner, buf);
+    }
+
+    pub(crate) fn render_theme_popup(
+        &mut self,
+        terminal_area: Rect,
+        buf: &mut Buffer,
+        theme: ClockTheme,
+    ) {
+        let Some(started_at) = self.theme_popup_started_at else {
+            return;
+        };
+        if Instant::now().saturating_duration_since(started_at) >= THEME_POPUP_DURATION {
+            self.theme_popup_started_at = None;
+            return;
+        }
+
+        let label = if self.theme_popup_saved {
+            format!("Tema: {}", self.current_theme())
+        } else {
+            format!("Tema: {} (não salvo)", self.current_theme())
+        };
+        let area = top_right_popup_area(terminal_area, Line::from(label.as_str()).width());
+        if area.width == 0 || area.height == 0 {
+            return;
+        }
+
+        Clear.render(area, buf);
+        let block = Block::bordered()
+            .style(theme.widget_style)
+            .border_style(theme.widget_marker_style);
+        let inner = block.inner(area);
+        block.render(area, buf);
+        Paragraph::new(label)
+            .style(theme.widget_title_style)
+            .render(inner, buf);
+    }
+
+    /// Run the popup action bound to `key` for a visible widget.
+    ///
+    /// The last mouse-scrolled widget wins when it defines the key; otherwise
+    /// the first visible widget in config order wins. The clock knows nothing
+    /// about action semantics — it only executes the configured command.
+    pub(crate) fn open_popup_action(&mut self, key: char) -> bool {
+        if self.popup.is_some() {
+            return false;
+        }
+        let Some((widget_index, action_index)) = self.popup_action_target(key) else {
+            return false;
+        };
+
+        let widget = &self.widgets[widget_index];
+        let action = &widget.popup_actions[action_index];
+        let title = popup_title(widget, action);
+        let command = action.command.clone();
+        let timeout = action.timeout;
+        let viewport_width = (widget.viewport_width > 0).then_some(widget.viewport_width);
+        let theme = self.current_theme().to_string();
+        let tx = self.popup_tx.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        self.popup = Some(WidgetPopup {
+            widget_index,
+            action_index,
+            title,
+            output: "Loading...".to_string(),
+            scroll: 0,
+        });
+        self.popup_viewport = Rect::default();
+        self.popup_cancel = Some(cancel.clone());
+        self.popup_handle = Some(thread::spawn(move || {
+            let output = run_command(command, timeout, cancel, theme, viewport_width);
+            let _ = tx.send(PopupMessage {
+                widget_index,
+                action_index,
+                output,
+            });
+        }));
+        true
+    }
+
+    pub(crate) fn close_popup(&mut self) {
+        if let Some(cancel) = self.popup_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        if let Some(handle) = self.popup_handle.take() {
+            let _ = handle.join();
+        }
+        while self.popup_rx.try_recv().is_ok() {}
+        self.popup = None;
+        self.popup_viewport = Rect::default();
+    }
+
+    pub(crate) fn has_popup_open(&self) -> bool {
+        self.popup.is_some()
+    }
+
+    pub(crate) fn scroll_popup(&mut self, delta: i16) {
+        if let Some(popup) = self.popup.as_mut() {
+            popup.scroll_by(delta);
+            popup.clamp_scroll(self.popup_viewport);
+        }
+    }
+
+    pub(super) fn popup_action_target(&self, key: char) -> Option<(usize, usize)> {
+        self.active_widget
+            .filter(|&index| self.widgets.get(index).is_some_and(|widget| widget.visible))
+            .and_then(|index| {
+                self.widgets[index]
+                    .popup_actions
+                    .iter()
+                    .position(|action| action.key == key)
+                    .map(|action_index| (index, action_index))
+            })
+            .or_else(|| {
+                self.widgets
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, widget)| widget.visible)
+                    .find_map(|(widget_index, widget)| {
+                        widget
+                            .popup_actions
+                            .iter()
+                            .position(|action| action.key == key)
+                            .map(|action_index| (widget_index, action_index))
+                    })
+            })
     }
 }
 
