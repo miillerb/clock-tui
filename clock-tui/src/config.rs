@@ -392,8 +392,14 @@ impl Config {
         let content = std::fs::read_to_string(path).ok()?;
         match toml::from_str(&content) {
             Ok(config) => Some(config),
-            Err(e) => {
-                eprintln!("解析配置文件失败: {}", e);
+            Err(error) => {
+                // Names the file, because the resolver tries three
+                // directories and the user cannot otherwise tell which one
+                // this came from.
+                eprintln!(
+                    "tclock: failed to parse {} as TOML, using defaults: {error}",
+                    path.display()
+                );
                 None
             }
         }

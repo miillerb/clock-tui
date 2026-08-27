@@ -1223,7 +1223,9 @@ fn run_command(
             Ok(Some(_status)) => {
                 let status = match child.wait() {
                     Ok(status) => status,
-                    Err(error) => return format!("[error] failed to wait for command: {}", error),
+                    Err(error) => {
+                        return format!("[error] failed to wait for {}: {error}", command[0])
+                    }
                 };
                 let stdout = join_output(stdout);
                 let stderr = join_output(stderr);
@@ -1239,7 +1241,7 @@ fn run_command(
             Ok(None) => thread::sleep(WORKER_POLL_INTERVAL),
             Err(error) => {
                 let _ = child.kill();
-                return format!("[error] failed to wait for command: {}", error);
+                return format!("[error] failed to wait for {}: {error}", command[0]);
             }
         }
     }
