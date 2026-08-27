@@ -17,6 +17,11 @@ use super::{
     ULTRAWIDE_TERMINAL_WIDGETS, WIDE_TERMINAL_ASPECT, WIDE_TERMINAL_WIDGETS,
 };
 
+// Adjacent widgets each give up one column at their shared edge, leaving the
+// two visibly blank columns that separate their content.
+const WIDGET_SIDE_PADDING: u16 = 1;
+const WIDGET_VERTICAL_PADDING: u16 = 1;
+
 pub(super) fn rect_contains(area: Rect, column: u16, row: u16) -> bool {
     column >= area.x
         && column < area.x.saturating_add(area.width)
@@ -50,8 +55,8 @@ pub(super) fn bottom_widget_height(title: &str, output: &str, band_width: u16) -
 }
 
 pub(super) fn padded_widget_area(area: Rect) -> Rect {
-    let x_padding = u16::from(area.width > 2);
-    let y_padding = u16::from(area.height > 2);
+    let x_padding = WIDGET_SIDE_PADDING * u16::from(area.width > 2);
+    let y_padding = WIDGET_VERTICAL_PADDING * u16::from(area.height > 2);
 
     Rect {
         x: area.x + x_padding,
@@ -131,6 +136,15 @@ mod tests {
         assert_eq!(max_widgets_for_area(Rect::new(0, 0, 100, 50)), 2);
         assert_eq!(max_widgets_for_area(Rect::new(0, 0, 160, 45)), 4);
         assert_eq!(max_widgets_for_area(Rect::new(0, 0, 240, 50)), 6);
+    }
+
+    #[test]
+    fn adjacent_widgets_leave_two_blank_columns_between_content() {
+        let left = padded_widget_area(Rect::new(0, 0, 70, 20));
+        let right = padded_widget_area(Rect::new(70, 0, 70, 20));
+        let left_content_end = left.x + left.width;
+
+        assert_eq!(right.x - left_content_end, 2);
     }
 
     #[test]
