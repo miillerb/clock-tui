@@ -88,6 +88,17 @@ pub(super) fn popup_action(
     }
 }
 
+/// The basename of the command, used as a widget's title when it has none.
+/// A widget frame labelled with a full path is unreadable in a narrow column,
+/// and the basename is what the user recognises anyway.
+fn command_basename(command: &str) -> String {
+    Path::new(command)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(command)
+        .to_string()
+}
+
 pub(super) fn popup_title(widget: &ClockWidget, action: &WidgetPopupAction) -> String {
     if let Some(title) = &action.title {
         return title.clone();
@@ -99,18 +110,10 @@ pub(super) fn popup_title(widget: &ClockWidget, action: &WidgetPopupAction) -> S
         .map(str::trim)
         .filter(|title| !title.is_empty())
         .map(str::to_string)
-        .or_else(|| {
-            widget.command.first().map(|command| {
-                Path::new(command)
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or(command)
-                    .to_string()
-            })
-        })
+        .or_else(|| widget.command.first().map(|c| command_basename(c)))
         .unwrap_or_else(|| "widget".to_string());
 
-    match &action.label {
+    match action.label.as_deref() {
         Some(label) => format!("{base} · {label}"),
         None => base,
     }

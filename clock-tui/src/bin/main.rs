@@ -117,14 +117,17 @@ fn draw_loop(
         if !event::poll(Duration::from_millis(250))? {
             continue;
         }
-        match event::read()? {
-            Event::Key(key) => {
-                if let Flow::Quit = on_key(app, key.code) {
-                    return Ok(());
-                }
+
+        let flow = match event::read()? {
+            Event::Key(key) => on_key(app, key.code),
+            Event::Mouse(mouse) => {
+                on_mouse(app, mouse);
+                Flow::Continue
             }
-            Event::Mouse(mouse) => on_mouse(app, mouse),
-            _ => {}
+            _ => Flow::Continue,
+        };
+        if let Flow::Quit = flow {
+            return Ok(());
         }
     }
     Ok(())
