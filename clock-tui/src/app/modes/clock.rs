@@ -1,5 +1,6 @@
 use crate::clock_text::font::bricks::BricksFont;
-use crate::clock_text::ClockText;
+use crate::clock_text::font::Font;
+use crate::clock_text::{ClockText, CHARACTER_SPACING};
 use crate::config::ClockWidgetConfig;
 use chrono::{Datelike, Local, NaiveDateTime, Utc};
 use chrono_tz::Tz;
@@ -129,32 +130,66 @@ impl Clock {
         } else {
             Local::now().naive_local()
         };
-        let time_str = if self.show_millis {
-            now.format("%H:%M:%S%.1f").to_string()
-        } else if self.show_secs {
-            now.format("%H:%M:%S").to_string()
-        } else {
-            now.format("%H:%M").to_string()
-        };
-        let time_str = time_str.as_str();
+        let full_time_str = format_time(now, self.show_millis, self.show_secs);
+        let short_time_str = format_time(now, false, false);
         let header = if self.show_date {
             Some(format_clock_header(now, self.timezone))
         } else {
             None
         };
+        let header_lines = header
+            .as_ref()
+            .map(|text| text.lines().count() as u16)
+            .unwrap_or(0);
 
-        if self.widgets.is_empty() || !self.widgets_visible {
-            self.render_clock(area, buf, time_str, header, self.size);
+        struct Plan<'a> {
+            time_str: &'a str,
+            clock_area: Rect,
+            clock_size: u16,
+            widgets_area: Rect,
+            render_widgets: bool,
+        }
+
+        let plan = if self.widgets.is_empty() || !self.widgets_visible {
+            let fits = text_fits(&full_time_str, self.size, area.width);
+            let use_short = self.show_secs && !self.show_millis && !fits;
+            Plan {
+                time_str: if use_short {
+                    short_time_str.as_str()
+                } else {
+                    full_time_str.as_str()
+                },
+                clock_area: area,
+                clock_size: self.size,
+                widgets_area: area,
+                render_widgets: false,
+            }
         } else {
-            let header_lines = header
-                .as_ref()
-                .map(|text| text.lines().count() as u16)
-                .unwrap_or(0);
-            let layout = clock_widgets_layout(area, time_str.chars().count(), header_lines);
+            let layout = clock_widgets_layout(area, full_time_str.chars().count(), header_lines);
+            let fits = text_fits(&full_time_str, layout.clock_size, layout.clock_area.width);
+            let use_short = self.show_secs && !self.show_millis && !fits;
+            let layout = if use_short {
+                clock_widgets_layout(area, short_time_str.chars().count(), header_lines)
+            } else {
+                layout
+            };
+            Plan {
+                time_str: if use_short {
+                    short_time_str.as_str()
+                } else {
+                    full_time_str.as_str()
+                },
+                clock_area: layout.clock_area,
+                clock_size: layout.clock_size,
+                widgets_area: layout.widgets_area,
+                render_widgets: true,
+            }
+        };
 
-            self.render_clock(layout.clock_area, buf, time_str, header, layout.clock_size);
+        self.render_clock(plan.clock_area, buf, plan.time_str, header, plan.clock_size);
+        if plan.render_widgets {
             let theme = self.current_theme();
-            self.widgets.render(layout.widgets_area, area, buf, theme);
+            self.widgets.render(plan.widgets_area, area, buf, theme);
             self.widgets.render_popup(area, buf, theme);
         }
 
@@ -198,6 +233,32 @@ fn clock_height_budget(area_height: u16) -> u16 {
     } else {
         (area_height / 2).max(1)
     }
+}
+
+fn format_time(now: NaiveDateTime, show_millis: bool, show_secs: bool) -> String {
+    if show_millis {
+        now.format("%H:%M:%S%.1f").to_string()
+    } else if show_secs {
+        now.format("%H:%M:%S").to_string()
+    } else {
+        now.format("%H:%M").to_string()
+    }
+}
+
+/// Returns true when the given text fits inside `width` at the chosen font
+/// `size`, including character spacing. Used to drop seconds (and the trailing
+/// colon) before they end up partially clipped.
+fn text_fits(text: &str, size: u16, width: u16) -> bool {
+    let char_count = text.chars().count() as u16;
+    if char_count == 0 {
+        return true;
+    }
+    let font = BricksFont::new(size);
+    let char_width = font.get_char_width().saturating_add(CHARACTER_SPACING);
+    char_count
+        .saturating_mul(char_width)
+        .saturating_sub(CHARACTER_SPACING)
+        <= width
 }
 
 // chrono's %A/%B are English-only unless the `unstable-locales` feature is
@@ -478,6 +539,7 @@ mod tests {
             Some(Color::Green)
         );
     }
+
     #[test]
     fn theme_popup_renders_without_configured_widgets() {
         let mut clock = Clock::new(
@@ -505,5 +567,63 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(rendered.contains("Tema: default"));
+    }
+
+    #[test]
+    fn format_time_includes_seconds_only_when_requested() {
+        let now =
+            NaiveDateTime::parse_from_str("2026-06-07 01:41:24", "%Y-%m-%d %H:%M:%S").unwrap();
+
+        assert_eq!(format_time(now, false, false), "01:41");
+        assert_eq!(format_time(now, false, true), "01:41:24");
+    }
+
+    #[test]
+    fn text_fits_respects_character_spacing() {
+        // HH:MM:SS => 8 glyphs * 6 cols + 7 spaces * 2 = 62 cols.
+        assert!(text_fits("01:41:24", 1, 62));
+        assert!(!text_fits("01:41:24", 1, 61));
+
+        // HH:MM => 5 glyphs * 6 cols + 4 spaces * 2 = 38 cols.
+        assert!(text_fits("01:41", 1, 38));
+        assert!(!text_fits("01:41", 1, 37));
+
+        // Larger fonts need more space.
+        assert!(!text_fits("01:41:24", 2, 62));
+        assert!(text_fits("01:41:24", 2, 124));
+    }
+
+    #[test]
+    fn narrow_area_drops_seconds_instead_of_leaving_dangling_colon() {
+        let mut clock = Clock::new(
+            1,
+            Style::default().fg(Color::Green),
+            false,
+            false,
+            true,
+            None,
+            Vec::new(),
+            vec!["default".to_string()],
+        );
+        // Wide enough for HH:MM (38 cols), too narrow for HH:MM:SS (62 cols).
+        let area = Rect::new(0, 0, 47, 10);
+        let mut buffer = Buffer::empty(area);
+
+        clock.render(area, &mut buffer);
+
+        // HH:MM fits and gets centered, so the leftmost rendered column is
+        // shifted right. If seconds were kept, the text would be clipped
+        // against the left edge and start at column 0.
+        let leftmost = (0..area.height)
+            .filter_map(|y| {
+                (0..area.width)
+                    .find(|&x| buffer[(x, y)].symbol() != " ")
+                    .map(|x| (y, x))
+            })
+            .min_by_key(|&(_, x)| x);
+        assert!(
+            leftmost.map(|(_, x)| x).unwrap_or(0) > 0,
+            "segundos deveriam ter sido omitidos em area estreita, deixando texto centralizado"
+        );
     }
 }
