@@ -1,8 +1,4 @@
 use std::{
-    collections::HashMap,
-    io::Read,
-    path::Path,
-    process::{Child, Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, Sender},
@@ -16,19 +12,34 @@ use std::{
 use ratatui::{
     buffer::Buffer,
     layout::{Constraint, Direction, Layout, Rect},
-    style::{Color, Modifier, Style},
-    text::{Line, Span, Text},
+    style::Style,
+    text::{Line, Text},
     widgets::{Block, Clear, Paragraph, Widget, Wrap},
 };
 
-use crate::app::parse_color;
 use crate::config::{
-    ClockWidgetConfig, ClockWidgetPopupActionConfig, ThemeFile, WidgetPosition,
-    DEFAULT_WIDGET_REFRESH_SECS, DEFAULT_WIDGET_TIMEOUT_SECS,
+    ClockWidgetConfig, ClockWidgetPopupActionConfig, WidgetPosition, DEFAULT_WIDGET_REFRESH_SECS,
+    DEFAULT_WIDGET_TIMEOUT_SECS,
 };
 
+pub(crate) mod ansi;
+mod command;
+mod layout;
+mod popup;
+mod theme;
+
+use ansi::{ansi_lines, widget_text};
+use command::run_command;
+use layout::{bottom_widget_height, padded_widget_area, rect_contains, widget_text_height};
+pub(crate) use layout::{clock_height_for_size, clock_size_for_area, visible_widget_count};
+use popup::{
+    centered_popup_area, popup_action, popup_title, top_right_popup_area, PopupMessage,
+    WidgetPopup, WidgetPopupAction,
+};
+pub(crate) use theme::{normalize_theme_name, ClockTheme, ThemeRegistry};
+
 const DEFAULT_REFRESH: Duration = Duration::from_secs(DEFAULT_WIDGET_REFRESH_SECS);
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(DEFAULT_WIDGET_TIMEOUT_SECS);
+pub(super) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(DEFAULT_WIDGET_TIMEOUT_SECS);
 const SQUARE_TERMINAL_WIDGETS: usize = 2;
 const WIDE_TERMINAL_WIDGETS: usize = 4;
 const ULTRAWIDE_TERMINAL_WIDGETS: usize = 6;
@@ -84,234 +95,6 @@ pub(crate) struct ClockWidgets {
     popup_handle: Option<JoinHandle<()>>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct ClockTheme {
-    pub(crate) clock_style: Style,
-    pub(crate) text_style: Style,
-    pub(crate) widget_style: Style,
-    pub(crate) widget_title_style: Style,
-    pub(crate) widget_marker_style: Style,
-}
-
-/// Themes registered in `theme.toml`, keyed by lowercased name.
-///
-/// A registered theme wins over a built-in of the same name, which is what
-/// makes the file useful for overriding as well as extending. Names the
-/// registry does not know fall through to the built-in match.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct ThemeRegistry {
-    themes: HashMap<String, RegisteredTheme>,
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-struct RegisteredTheme {
-    clock: Option<Color>,
-    text: Option<Color>,
-    widget: Option<Color>,
-    title: Option<Color>,
-    marker: Option<Color>,
-    bold_clock: bool,
-    bold_title: bool,
-    bold_marker: bool,
-}
-
-impl RegisteredTheme {
-    fn to_theme(self, base_style: Style) -> ClockTheme {
-        // A role left unset inherits base_style rather than defaulting to some
-        // color of ours: that is what lets a theme restyle only the digits.
-        let paint = |color: Option<Color>, bold: bool| {
-            let style = match color {
-                Some(color) => base_style.fg(color),
-                None => base_style,
-            };
-            if bold {
-                style
-                    .add_modifier(Modifier::BOLD)
-                    .remove_modifier(Modifier::DIM)
-            } else {
-                style
-            }
-        };
-
-        ClockTheme {
-            clock_style: paint(self.clock, self.bold_clock),
-            text_style: paint(self.text, false),
-            widget_style: paint(self.widget, false),
-            widget_title_style: paint(self.title, self.bold_title),
-            widget_marker_style: paint(self.marker, self.bold_marker),
-        }
-    }
-}
-
-impl ThemeRegistry {
-    /// Returns the registry plus one message per rejected theme. A bad color
-    /// drops only its own theme: one typo must not cost the user every other
-    /// theme in the file.
-    pub(crate) fn from_file(file: &ThemeFile) -> (Self, Vec<String>) {
-        let mut themes = HashMap::new();
-        let mut errors = Vec::new();
-
-        for (name, spec) in &file.themes {
-            // Unicode fold, not ASCII: to_ascii_lowercase leaves "Café" and
-            // "CAFÉ" as different keys, so an accented theme name would
-            // register under one spelling and never be found under another.
-            let name = normalize_theme_name(name);
-            if name.is_empty() {
-                errors.push("theme with an empty name ignored".to_string());
-                continue;
-            }
-
-            let mut resolve = |role: &str, value: &Option<String>| match value {
-                Some(value) => match parse_color(value) {
-                    Ok(color) => Some(Some(color)),
-                    Err(error) => {
-                        errors.push(format!("theme '{name}': {role}: {error}"));
-                        None
-                    }
-                },
-                None => Some(None),
-            };
-
-            let roles = (
-                resolve("clock", &spec.clock),
-                resolve("text", &spec.text),
-                resolve("widget", &spec.widget),
-                resolve("title", &spec.title),
-                resolve("marker", &spec.marker),
-            );
-
-            if let (Some(clock), Some(text), Some(widget), Some(title), Some(marker)) = roles {
-                themes.insert(
-                    name,
-                    RegisteredTheme {
-                        clock,
-                        text,
-                        widget,
-                        title,
-                        marker,
-                        bold_clock: spec.bold_clock,
-                        bold_title: spec.bold_title,
-                        bold_marker: spec.bold_marker,
-                    },
-                );
-            }
-        }
-
-        (Self { themes }, errors)
-    }
-
-    fn get(&self, name: &str) -> Option<&RegisteredTheme> {
-        self.themes.get(normalize_theme_name(name).as_str())
-    }
-
-    /// Names registered in theme.toml, sorted. Sorted rather than in file
-    /// order because the backing map is a HashMap: without it the Shift+T
-    /// cycle would come out in a different order on every run.
-    pub(crate) fn registered_names(&self) -> Vec<String> {
-        let mut names: Vec<String> = self.themes.keys().cloned().collect();
-        names.sort();
-        names
-    }
-
-    /// Every theme name this binary can render, built-ins plus registered,
-    /// sorted and deduplicated.
-    pub(crate) fn known_names(&self) -> Vec<String> {
-        let mut names: Vec<String> = BUILTIN_THEMES
-            .iter()
-            .map(|name| name.to_string())
-            .chain(self.themes.keys().cloned())
-            .collect();
-        names.sort();
-        names.dedup();
-        names
-    }
-}
-
-pub(crate) const BUILTIN_THEMES: [&str; 3] = ["default", "evangelion", "nerv"];
-
-/// The canonical form of a theme name: trimmed and Unicode-lowercased.
-///
-/// Every comparison of theme names goes through here so that registration,
-/// lookup and cycle deduplication cannot disagree about whether two spellings
-/// are the same theme.
-pub(crate) fn normalize_theme_name(name: &str) -> String {
-    name.trim().to_lowercase()
-}
-
-impl ClockTheme {
-    /// Registered themes take precedence over built-ins of the same name.
-    pub(crate) fn resolve(name: &str, base_style: Style, registry: &ThemeRegistry) -> Self {
-        match registry.get(name) {
-            Some(theme) => theme.to_theme(base_style),
-            None => Self::named(name, base_style),
-        }
-    }
-
-    pub(crate) fn named(name: &str, base_style: Style) -> Self {
-        match normalize_theme_name(name).as_str() {
-            "evangelion" => Self::evangelion(base_style),
-            "nerv" => Self::nerv(base_style),
-            _ => Self::default_theme(base_style),
-        }
-    }
-
-    fn default_theme(base_style: Style) -> Self {
-        Self {
-            clock_style: base_style,
-            text_style: base_style,
-            widget_style: base_style,
-            widget_title_style: base_style
-                .fg(Color::Gray)
-                .add_modifier(Modifier::BOLD)
-                .remove_modifier(Modifier::DIM),
-            widget_marker_style: base_style
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD)
-                .remove_modifier(Modifier::DIM),
-        }
-    }
-
-    fn evangelion(base_style: Style) -> Self {
-        // Original Evangelion-inspired palette: purple title, NERV orange
-        // labels, muted lavender base, EVA green accent.
-        Self {
-            clock_style: base_style
-                .fg(Color::Indexed(171))
-                .add_modifier(Modifier::BOLD),
-            text_style: base_style.fg(Color::Indexed(208)),
-            widget_style: base_style.fg(Color::Indexed(103)),
-            widget_title_style: base_style
-                .fg(Color::Indexed(99))
-                .add_modifier(Modifier::BOLD)
-                .remove_modifier(Modifier::DIM),
-            widget_marker_style: base_style
-                .fg(Color::Indexed(118))
-                .add_modifier(Modifier::BOLD)
-                .remove_modifier(Modifier::DIM),
-        }
-    }
-
-    fn nerv(base_style: Style) -> Self {
-        // Screenshot-matched NERV palette: red monitor clock, orange interface
-        // text on a dark substrate, with neon green active marks.
-        Self {
-            clock_style: base_style
-                .fg(Color::Indexed(196))
-                .add_modifier(Modifier::BOLD),
-            text_style: base_style.fg(Color::Indexed(214)),
-            widget_style: base_style.fg(Color::Indexed(172)),
-            widget_title_style: base_style
-                .fg(Color::Indexed(214))
-                .add_modifier(Modifier::BOLD)
-                .remove_modifier(Modifier::DIM),
-            widget_marker_style: base_style
-                .fg(Color::Indexed(48))
-                .add_modifier(Modifier::BOLD)
-                .remove_modifier(Modifier::DIM),
-        }
-    }
-}
-
 struct ClockWidget {
     title: Option<String>,
     command: Vec<String>,
@@ -332,29 +115,6 @@ struct ClockWidget {
 
 struct WidgetMessage {
     index: usize,
-    output: String,
-}
-
-#[derive(Clone)]
-struct WidgetPopupAction {
-    key: char,
-    label: Option<String>,
-    title: Option<String>,
-    command: Vec<String>,
-    timeout: Duration,
-}
-
-struct WidgetPopup {
-    widget_index: usize,
-    action_index: usize,
-    title: String,
-    output: String,
-    scroll: u16,
-}
-
-struct PopupMessage {
-    widget_index: usize,
-    action_index: usize,
     output: String,
 }
 
@@ -958,159 +718,10 @@ impl ClockWidget {
     }
 }
 
-impl WidgetPopup {
-    fn scroll_by(&mut self, delta: i16) {
-        self.scroll = scrolled_by(self.scroll, delta);
-    }
-
-    fn clamp_scroll(&mut self, area: Rect) {
-        self.scroll = self.scroll.min(self.max_scroll(area));
-    }
-
-    fn max_scroll(&self, area: Rect) -> u16 {
-        widget_text_height("", &self.output, area.width).saturating_sub(area.height)
-    }
-}
-
-fn popup_action(
-    config: ClockWidgetPopupActionConfig,
-    widget_command: &[String],
-    widget_timeout: Duration,
-) -> WidgetPopupAction {
-    let mut command = if config.command.is_empty() {
-        widget_command.to_vec()
-    } else {
-        config.command
-    };
-    command.extend(config.args);
-
-    WidgetPopupAction {
-        key: config.key,
-        label: normalize_optional_text(config.label),
-        title: normalize_optional_text(config.title),
-        command,
-        timeout: config
-            .timeout_secs
-            .map(|secs| duration_or_default(secs, DEFAULT_TIMEOUT))
-            .unwrap_or(widget_timeout),
-    }
-}
-
-fn popup_title(widget: &ClockWidget, action: &WidgetPopupAction) -> String {
-    if let Some(title) = &action.title {
-        return title.clone();
-    }
-
-    let base = widget
-        .title
-        .as_deref()
-        .map(str::trim)
-        .filter(|title| !title.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            widget.command.first().map(|command| {
-                Path::new(command)
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or(command)
-                    .to_string()
-            })
-        })
-        .unwrap_or_else(|| "widget".to_string());
-
-    match &action.label {
-        Some(label) => format!("{base} · {label}"),
-        None => base,
-    }
-}
-
-fn normalize_optional_text(value: Option<String>) -> Option<String> {
-    value
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-}
-
-fn centered_popup_area(area: Rect) -> Rect {
-    let horizontal_margin = POPUP_MARGIN.saturating_mul(2);
-    let vertical_margin = POPUP_MARGIN.saturating_mul(2);
-    let width = area
-        .width
-        .saturating_sub(horizontal_margin)
-        .min(POPUP_MAX_WIDTH);
-    let height = area
-        .height
-        .saturating_sub(vertical_margin)
-        .min(POPUP_MAX_HEIGHT);
-
-    Rect {
-        x: area.x.saturating_add(area.width.saturating_sub(width) / 2),
-        y: area
-            .y
-            .saturating_add(area.height.saturating_sub(height) / 2),
-        width,
-        height,
-    }
-}
-
-fn top_right_popup_area(area: Rect, content_width: usize) -> Rect {
-    let margin = THEME_POPUP_MARGIN.saturating_mul(2);
-    let available_width = area.width.saturating_sub(margin);
-    let available_height = area.height.saturating_sub(margin);
-    if available_width < 3 || available_height < THEME_POPUP_HEIGHT {
-        return Rect::default();
-    }
-
-    let content_width = u16::try_from(content_width).unwrap_or(u16::MAX);
-    let width = content_width.saturating_add(2).min(available_width).max(3);
-
-    Rect {
-        x: area
-            .x
-            .saturating_add(area.width)
-            .saturating_sub(THEME_POPUP_MARGIN)
-            .saturating_sub(width),
-        y: area.y.saturating_add(THEME_POPUP_MARGIN),
-        width,
-        height: THEME_POPUP_HEIGHT,
-    }
-}
-
-fn rect_contains(area: Rect, column: u16, row: u16) -> bool {
-    column >= area.x
-        && column < area.x.saturating_add(area.width)
-        && row >= area.y
-        && row < area.y.saturating_add(area.height)
-}
-
-fn widget_text_height(title: &str, output: &str, width: u16) -> u16 {
-    let width = width.max(1) as usize;
-    let total = widget_text(
-        title,
-        output,
-        ClockTheme::named("default", Style::default()),
-    )
-    .lines
-    .iter()
-    .fold(0usize, |total, line| {
-        total.saturating_add(line.width().max(1).div_ceil(width))
-    });
-
-    total.min(u16::MAX as usize) as u16
-}
-
-/// Height a bottom-positioned widget needs to show its full output inside a
-/// full-width band: wrapped text height at the band's content width, plus the
-/// vertical padding `padded_widget_area` will trim.
-fn bottom_widget_height(title: &str, output: &str, band_width: u16) -> u16 {
-    let x_padding = u16::from(band_width > 2);
-    let content_width = band_width.saturating_sub(x_padding * 2).max(1);
-    widget_text_height(title, output, content_width).saturating_add(2)
-}
-
 /// Applies a signed scroll delta without wrapping past either end. Both the
 /// widget and the popup scroll this way, and a difference between them would
 /// show up as the mouse wheel behaving differently inside a popup.
-fn scrolled_by(scroll: u16, delta: i16) -> u16 {
+pub(super) fn scrolled_by(scroll: u16, delta: i16) -> u16 {
     if delta.is_negative() {
         scroll.saturating_sub(delta.unsigned_abs())
     } else {
@@ -1118,19 +729,7 @@ fn scrolled_by(scroll: u16, delta: i16) -> u16 {
     }
 }
 
-fn padded_widget_area(area: Rect) -> Rect {
-    let x_padding = u16::from(area.width > 2);
-    let y_padding = u16::from(area.height > 2);
-
-    Rect {
-        x: area.x + x_padding,
-        y: area.y + y_padding,
-        width: area.width.saturating_sub(x_padding * 2),
-        height: area.height.saturating_sub(y_padding * 2),
-    }
-}
-
-fn duration_or_default(secs: u64, default: Duration) -> Duration {
+pub(super) fn duration_or_default(secs: u64, default: Duration) -> Duration {
     if secs == 0 {
         default
     } else {
@@ -1168,422 +767,11 @@ fn collect_groups(configs: &[ClockWidgetConfig]) -> Vec<String> {
     groups
 }
 
-fn run_command(
-    command: Vec<String>,
-    timeout: Duration,
-    cancel: Arc<AtomicBool>,
-    theme: String,
-    viewport_width: Option<u16>,
-) -> String {
-    if command.is_empty() {
-        return "[error] missing command".to_string();
-    }
-
-    let mut child_command = Command::new(&command[0]);
-    child_command
-        .args(&command[1..])
-        .env(WIDGET_THEME_ENV, theme)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if let Some(width) = viewport_width {
-        child_command.env(WIDGET_WIDTH_ENV, width.to_string());
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        child_command.process_group(0);
-    }
-
-    let mut child = match child_command.spawn() {
-        Ok(child) => child,
-        Err(error) => return format!("[error] failed to start {}: {}", command[0], error),
-    };
-
-    let stdout = child
-        .stdout
-        .take()
-        .map(|mut stdout| thread::spawn(move || read_to_end(&mut stdout)));
-    let stderr = child
-        .stderr
-        .take()
-        .map(|mut stderr| thread::spawn(move || read_to_end(&mut stderr)));
-
-    let started_at = Instant::now();
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            terminate_child(&mut child);
-            let _ = child.wait();
-            let _ = join_output(stdout);
-            let _ = join_output(stderr);
-            return "[cancelled]".to_string();
-        }
-
-        match child.try_wait() {
-            Ok(Some(_status)) => {
-                let status = match child.wait() {
-                    Ok(status) => status,
-                    Err(error) => {
-                        return format!("[error] failed to wait for {}: {error}", command[0])
-                    }
-                };
-                let stdout = join_output(stdout);
-                let stderr = join_output(stderr);
-                return format_output(status.success(), stdout, stderr);
-            }
-            Ok(None) if started_at.elapsed() >= timeout => {
-                terminate_child(&mut child);
-                let _ = child.wait();
-                let _ = join_output(stdout);
-                let _ = join_output(stderr);
-                return format!("[timeout] command exceeded {}s", timeout.as_secs());
-            }
-            Ok(None) => thread::sleep(WORKER_POLL_INTERVAL),
-            Err(error) => {
-                let _ = child.kill();
-                return format!("[error] failed to wait for {}: {error}", command[0]);
-            }
-        }
-    }
-}
-
-fn read_to_end(reader: &mut impl Read) -> Vec<u8> {
-    let mut output = Vec::new();
-    let mut buffer = [0; 8 * 1024];
-
-    loop {
-        let bytes_read = match reader.read(&mut buffer) {
-            Ok(0) | Err(_) => break,
-            Ok(bytes_read) => bytes_read,
-        };
-
-        let remaining = MAX_WIDGET_OUTPUT_BYTES.saturating_sub(output.len());
-        if remaining > 0 {
-            output.extend_from_slice(&buffer[..bytes_read.min(remaining)]);
-        }
-    }
-
-    output
-}
-
-fn join_output(handle: Option<JoinHandle<Vec<u8>>>) -> Vec<u8> {
-    handle
-        .and_then(|handle| handle.join().ok())
-        .unwrap_or_default()
-}
-
-fn terminate_child(child: &mut Child) {
-    #[cfg(unix)]
-    {
-        terminate_process_group(child.id());
-        if matches!(child.try_wait(), Ok(None)) {
-            let _ = child.kill();
-        }
-    }
-
-    #[cfg(not(unix))]
-    {
-        let _ = child.kill();
-    }
-}
-
-#[cfg(unix)]
-fn terminate_process_group(pid: u32) {
-    let process_group = format!("-{}", pid);
-    if silent_kill("-TERM", &process_group) {
-        thread::sleep(PROCESS_GROUP_KILL_GRACE);
-        let _ = silent_kill("-KILL", &process_group);
-    }
-}
-
-#[cfg(unix)]
-fn silent_kill(signal: &str, process_group: &str) -> bool {
-    Command::new("kill")
-        .arg(signal)
-        // procps `kill` treats a negative PID as another option without this
-        // separator, which can signal the caller's process group instead.
-        .arg("--")
-        .arg(process_group)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
-}
-
-#[cfg(not(unix))]
-fn terminate_process_group(_pid: u32) {}
-
-fn format_output(success: bool, stdout: Vec<u8>, stderr: Vec<u8>) -> String {
-    let stdout = normalize_output(&String::from_utf8_lossy(&stdout));
-    let stderr = normalize_output(&String::from_utf8_lossy(&stderr));
-
-    if success {
-        if stdout.is_empty() {
-            "[ok]".to_string()
-        } else {
-            stdout
-        }
-    } else if stderr.is_empty() {
-        format!("[error] {}", stdout)
-    } else {
-        format!("[error] {}", stderr)
-    }
-}
-
-fn normalize_output(output: &str) -> String {
-    output.replace('\r', "").trim_end().to_string()
-}
-
-fn widget_text(title: &str, output: &str, theme: ClockTheme) -> Text<'static> {
-    // An explicitly empty title (`title = ""`) suppresses the title line so the
-    // command output fully owns the widget area (e.g. self-rendered headers).
-    let mut lines = if title.is_empty() {
-        Vec::new()
-    } else {
-        vec![Line::from(vec![
-            Span::styled("● ".to_string(), theme.widget_marker_style),
-            Span::styled(title.to_string(), theme.widget_title_style),
-        ])]
-    };
-
-    lines.extend(ansi_lines(output, theme.widget_style));
-    Text::from(lines)
-}
-
-fn ansi_lines(output: &str, base_style: Style) -> Vec<Line<'static>> {
-    let mut lines = Vec::new();
-    let mut spans = Vec::new();
-    let mut text = String::new();
-    let mut style = base_style;
-    let mut chars = output.chars().peekable();
-
-    while let Some(ch) = chars.next() {
-        if ch == '\n' {
-            push_span(&mut spans, &mut text, style);
-            lines.push(Line::from(spans));
-            spans = Vec::new();
-        } else if ch == '\x1b' {
-            match chars.peek() {
-                Some('[') => {
-                    chars.next();
-                    let mut sequence = String::new();
-                    let mut final_byte = None;
-                    for next in chars.by_ref() {
-                        if ('@'..='~').contains(&next) {
-                            final_byte = Some(next);
-                            break;
-                        }
-                        sequence.push(next);
-                    }
-
-                    if final_byte == Some('m') {
-                        push_span(&mut spans, &mut text, style);
-                        style = apply_sgr_sequence(style, base_style, &sequence);
-                    }
-                }
-                Some(']') => {
-                    chars.next();
-                    while let Some(next) = chars.next() {
-                        if next == '\x07' {
-                            break;
-                        }
-
-                        if next == '\x1b' && chars.peek() == Some(&'\\') {
-                            chars.next();
-                            break;
-                        }
-                    }
-                }
-                _ => {}
-            }
-        } else if ch == '\t' {
-            text.push_str("    ");
-        } else if !ch.is_control() {
-            // Widget output can include logs or other externally influenced
-            // text. Never pass raw C0/C1 controls through the terminal backend.
-            text.push(ch);
-        }
-    }
-
-    push_span(&mut spans, &mut text, style);
-    lines.push(Line::from(spans));
-    lines
-}
-
-fn push_span(spans: &mut Vec<Span<'static>>, text: &mut String, style: Style) {
-    if !text.is_empty() {
-        spans.push(Span::styled(std::mem::take(text), style));
-    }
-}
-
-fn apply_sgr_sequence(mut style: Style, base_style: Style, sequence: &str) -> Style {
-    // Numeric SGR values are standardized ANSI escape codes. Keep the raw values
-    // here so the match mirrors terminal documentation (0 reset, 30-37 fg, etc.).
-    let values = parse_sgr_values(sequence);
-    let mut idx = 0;
-
-    while idx < values.len() {
-        match values[idx] {
-            0 => style = base_style,
-            1 => style = style.add_modifier(Modifier::BOLD),
-            2 => style = style.add_modifier(Modifier::DIM),
-            3 => style = style.add_modifier(Modifier::ITALIC),
-            4 => style = style.add_modifier(Modifier::UNDERLINED),
-            7 => style = style.add_modifier(Modifier::REVERSED),
-            9 => style = style.add_modifier(Modifier::CROSSED_OUT),
-            21 | 24 => style = remove_sgr_modifier(style, Modifier::UNDERLINED),
-            22 => style = remove_sgr_modifier(style, Modifier::BOLD | Modifier::DIM),
-            23 => style = remove_sgr_modifier(style, Modifier::ITALIC),
-            27 => style = remove_sgr_modifier(style, Modifier::REVERSED),
-            29 => style = remove_sgr_modifier(style, Modifier::CROSSED_OUT),
-            30..=37 => style = style.fg(ansi_color(values[idx], false)),
-            39 => style.fg = base_style.fg,
-            40..=47 => style = style.bg(ansi_color(values[idx] - 10, false)),
-            49 => style.bg = base_style.bg,
-            90..=97 => style = style.fg(ansi_color(values[idx] - 60, true)),
-            100..=107 => style = style.bg(ansi_color(values[idx] - 70, true)),
-            38 | 48 => {
-                if let Some((color, consumed)) = extended_sgr_color(&values, idx) {
-                    style = if values[idx] == 38 {
-                        style.fg(color)
-                    } else {
-                        style.bg(color)
-                    };
-                    idx += consumed;
-                }
-            }
-            _ => {}
-        }
-        idx += 1;
-    }
-
-    style
-}
-
-/// Reads the color of an extended SGR sequence — `38`/`48` followed by `5;n`
-/// (256-color) or `2;r;g;b` (truecolor) — and reports how many extra values it
-/// consumed. Foreground and background differ only in which one they are, so
-/// they share this.
-fn extended_sgr_color(values: &[u16], idx: usize) -> Option<(Color, usize)> {
-    let byte_at = |offset: usize| {
-        values
-            .get(idx + offset)
-            .and_then(|value| u8::try_from(*value).ok())
-    };
-
-    match values.get(idx + 1) {
-        Some(&5) => Some((Color::Indexed(byte_at(2)?), 2)),
-        Some(&2) => Some((Color::Rgb(byte_at(2)?, byte_at(3)?, byte_at(4)?), 4)),
-        _ => None,
-    }
-}
-
-fn remove_sgr_modifier(mut style: Style, modifier: Modifier) -> Style {
-    style.add_modifier.remove(modifier);
-    style.sub_modifier.insert(modifier);
-    style
-}
-
-fn parse_sgr_values(sequence: &str) -> Vec<u16> {
-    if sequence.is_empty() {
-        return vec![0];
-    }
-
-    sequence
-        .split(';')
-        .map(|value| value.parse::<u16>().unwrap_or(0))
-        .collect()
-}
-
-fn ansi_color(value: u16, bright: bool) -> Color {
-    match (value, bright) {
-        (30, false) => Color::Black,
-        (31, false) => Color::Red,
-        (32, false) => Color::Green,
-        (33, false) => Color::Yellow,
-        (34, false) => Color::Blue,
-        (35, false) => Color::Magenta,
-        (36, false) => Color::Cyan,
-        (37, false) => Color::Gray,
-        (30, true) => Color::DarkGray,
-        (31, true) => Color::LightRed,
-        (32, true) => Color::LightGreen,
-        (33, true) => Color::LightYellow,
-        (34, true) => Color::LightBlue,
-        (35, true) => Color::LightMagenta,
-        (36, true) => Color::LightCyan,
-        (37, true) => Color::White,
-        _ => Color::Reset,
-    }
-}
-
-pub(crate) fn visible_widget_count(area: Rect, configured_count: usize) -> usize {
-    configured_count.min(max_widgets_for_area(area))
-}
-
-pub(crate) fn max_widgets_for_area(area: Rect) -> usize {
-    let height = area.height.max(1) as f32;
-    let aspect = area.width as f32 / (height * CELL_HEIGHT_TO_WIDTH_RATIO);
-
-    if aspect < WIDE_TERMINAL_ASPECT {
-        SQUARE_TERMINAL_WIDGETS
-    } else if aspect < ULTRAWIDE_TERMINAL_ASPECT {
-        WIDE_TERMINAL_WIDGETS
-    } else {
-        ULTRAWIDE_TERMINAL_WIDGETS
-    }
-}
-
-pub(crate) fn clock_size_for_area(text_len: usize, area: Rect, header_lines: u16) -> u16 {
-    if text_len == 0 {
-        return 1;
-    }
-
-    let spacing = CLOCK_CHARACTER_SPACING.saturating_mul(text_len.saturating_sub(1) as u16);
-    let width_budget =
-        area.width
-            .saturating_sub(spacing.saturating_add(CLOCK_HORIZONTAL_MARGIN)) as usize;
-    let width_size = width_budget / (CLOCK_GLYPH_COLUMNS * text_len);
-
-    let height_budget = area
-        .height
-        .saturating_sub(clock_vertical_padding(header_lines)) as usize;
-    let height_size = height_budget / CLOCK_GLYPH_ROWS;
-
-    width_size.min(height_size).max(1) as u16
-}
-
-pub(crate) fn clock_height_for_size(size: u16, header_lines: u16) -> u16 {
-    size.saturating_mul(CLOCK_GLYPH_ROWS as u16)
-        .saturating_add(clock_vertical_padding(header_lines))
-}
-
-// Two rows per extra header line, not one. render_centered centers the clock
-// inside this block, so padding is split evenly above and below it: adding a
-// single row buys only half a row above, which integer division then rounds
-// away, and the header silently falls outside the area and stops rendering.
-// The base of 4 is this same rule at header_lines = 1.
-fn clock_vertical_padding(header_lines: u16) -> u16 {
-    if header_lines > 0 {
-        CLOCK_HEADER_VERTICAL_PADDING.saturating_add(2 * (header_lines - 1))
-    } else {
-        CLOCK_NO_HEADER_VERTICAL_PADDING
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::io::Cursor;
+    use ratatui::style::Color;
 
     use super::*;
-
-    #[test]
-    fn max_widgets_follows_terminal_aspect_ratio() {
-        assert_eq!(max_widgets_for_area(Rect::new(0, 0, 100, 50)), 2);
-        assert_eq!(max_widgets_for_area(Rect::new(0, 0, 160, 45)), 4);
-        assert_eq!(max_widgets_for_area(Rect::new(0, 0, 240, 50)), 6);
-    }
 
     #[test]
     fn visible_widgets_never_exceed_configured_count() {
@@ -1815,25 +1003,6 @@ mod tests {
     }
 
     #[test]
-    fn widget_text_height_saturates_for_large_wrapped_lines() {
-        let output = "x".repeat(u16::MAX as usize + 1);
-
-        assert_eq!(widget_text_height("huge", &output, 1), u16::MAX);
-    }
-
-    #[test]
-    fn clock_size_fits_width_and_height() {
-        let area = Rect::new(0, 0, 80, 20);
-        let size = clock_size_for_area(8, area, 1);
-        let width = 8 * (CLOCK_GLYPH_COLUMNS as u16 * size + CLOCK_CHARACTER_SPACING)
-            - CLOCK_CHARACTER_SPACING;
-        let height = clock_height_for_size(size, 1);
-
-        assert!(width <= area.width);
-        assert!(height <= area.height);
-    }
-
-    #[test]
     fn groups_cycle_in_first_appearance_order() {
         let mut widgets = ClockWidgets::new(
             vec![
@@ -2028,70 +1197,6 @@ mod tests {
     }
 
     #[test]
-    fn command_receives_current_widget_environment() {
-        let output = run_command(
-            vec![
-                "sh".to_string(),
-                "-c".to_string(),
-                "printf '%s:%s' \"$TCLOCK_WIDGET_THEME\" \"$TCLOCK_WIDGET_WIDTH\"".to_string(),
-            ],
-            DEFAULT_TIMEOUT,
-            Arc::new(AtomicBool::new(false)),
-            "nerv".to_string(),
-            Some(30),
-        );
-
-        assert_eq!(output, "nerv:30");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn process_group_signal_treats_negative_pid_as_an_operand() {
-        // This group is outside practical OS PID ranges. On procps `kill`,
-        // omitting `--` here signals the surrounding test process group.
-        assert!(!silent_kill("-TERM", "-2147483647"));
-    }
-
-    #[test]
-    fn popup_actions_are_generic_commands_with_widget_defaults() {
-        let mut config = widget_config("health");
-        config.command = vec!["printf".to_string()];
-        config.timeout_secs = 7;
-        config.popup_actions = vec![popup_action_config('d', &["failure details"])];
-
-        let widgets = ClockWidgets::new(vec![config], default_themes());
-        let action = &widgets.widgets[0].popup_actions[0];
-
-        assert_eq!(action.key, 'd');
-        assert_eq!(action.command, vec!["printf", "failure details"]);
-        assert_eq!(action.timeout, Duration::from_secs(7));
-        assert_eq!(popup_title(&widgets.widgets[0], action), "health · details");
-    }
-
-    #[test]
-    fn popup_action_can_replace_command_and_timeout() {
-        let mut config = widget_config("health");
-        config.popup_actions = vec![ClockWidgetPopupActionConfig {
-            key: 'x',
-            label: None,
-            title: Some("Custom diagnostics".to_string()),
-            command: vec!["printf".to_string(), "%s".to_string()],
-            args: vec!["alternate".to_string()],
-            timeout_secs: Some(3),
-        }];
-
-        let widgets = ClockWidgets::new(vec![config], default_themes());
-        let action = &widgets.widgets[0].popup_actions[0];
-
-        assert_eq!(action.command, vec!["printf", "%s", "alternate"]);
-        assert_eq!(action.timeout, Duration::from_secs(3));
-        assert_eq!(
-            popup_title(&widgets.widgets[0], action),
-            "Custom diagnostics"
-        );
-    }
-
-    #[test]
     fn visible_widget_popup_action_runs_and_closes() {
         let mut config = widget_config("health");
         config.command = vec!["printf".to_string()];
@@ -2142,30 +1247,6 @@ mod tests {
         assert_eq!(
             widgets.popup.as_ref().map(|popup| popup.widget_index),
             Some(1)
-        );
-    }
-
-    #[test]
-    fn popup_area_is_centered_and_bounded() {
-        assert_eq!(
-            centered_popup_area(Rect::new(10, 5, 200, 60)),
-            Rect::new(55, 20, POPUP_MAX_WIDTH, POPUP_MAX_HEIGHT)
-        );
-        assert_eq!(
-            centered_popup_area(Rect::new(0, 0, 80, 24)),
-            Rect::new(2, 2, 76, 20)
-        );
-    }
-
-    #[test]
-    fn theme_popup_area_uses_the_top_right_corner() {
-        assert_eq!(
-            top_right_popup_area(Rect::new(10, 5, 80, 24), "Tema: evangelion".len()),
-            Rect::new(71, 6, 18, 3)
-        );
-        assert_eq!(
-            top_right_popup_area(Rect::new(0, 0, 3, 3), "Tema: default".len()),
-            Rect::default()
         );
     }
 
@@ -2251,66 +1332,6 @@ mod tests {
     }
 
     #[test]
-    fn clock_size_leaves_vertical_breathing_without_header() {
-        let area = Rect::new(0, 0, 500, 25);
-        let size = clock_size_for_area(8, area, 0);
-        let height = clock_height_for_size(size, 0);
-
-        assert!(height <= area.height);
-        assert_eq!(size, 4);
-    }
-
-    #[test]
-    fn clock_size_handles_tiny_areas() {
-        assert_eq!(clock_size_for_area(8, Rect::new(0, 0, 1, 1), 1), 1);
-    }
-
-    #[test]
-    fn widget_output_preserves_ansi_for_rendering() {
-        let output = format_output(true, b"\x1b[2mok\x1b[0m\r\n".to_vec(), Vec::new());
-
-        assert_eq!(output, "\x1b[2mok\x1b[0m");
-    }
-
-    #[test]
-    fn widget_output_reader_caps_large_outputs() {
-        let input = vec![b'a'; MAX_WIDGET_OUTPUT_BYTES + 1024];
-        let mut reader = Cursor::new(input);
-
-        let output = read_to_end(&mut reader);
-
-        assert_eq!(output.len(), MAX_WIDGET_OUTPUT_BYTES);
-    }
-
-    #[test]
-    fn ansi_lines_render_sgr_as_styled_spans() {
-        let lines = ansi_lines(
-            "\x1b[2m19 projects checked\x1b[0m\n\x1b[36m\x1b[1mrepo/name\x1b[0m",
-            Style::default(),
-        );
-
-        assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0].spans[0].content, "19 projects checked");
-        assert!(lines[0].spans[0].style.add_modifier.contains(Modifier::DIM));
-        assert_eq!(lines[1].spans[0].content, "repo/name");
-        assert_eq!(lines[1].spans[0].style.fg, Some(Color::Cyan));
-        assert!(lines[1].spans[0]
-            .style
-            .add_modifier
-            .contains(Modifier::BOLD));
-    }
-
-    #[test]
-    fn ansi_reset_restores_themed_widget_base_style() {
-        let base_style = Style::default().fg(Color::LightCyan);
-        let lines = ansi_lines("base \x1b[31mred\x1b[0m base", base_style);
-
-        assert_eq!(lines[0].spans[0].style.fg, Some(Color::LightCyan));
-        assert_eq!(lines[0].spans[1].style.fg, Some(Color::Red));
-        assert_eq!(lines[0].spans[2].style.fg, Some(Color::LightCyan));
-    }
-
-    #[test]
     fn widget_title_chrome_uses_clock_theme_styles() {
         let text = widget_text("Health", "ok", ClockTheme::named("nerv", Style::default()));
 
@@ -2320,274 +1341,41 @@ mod tests {
     }
 
     #[test]
-    fn evangelion_theme_preserves_original_nerv_palette() {
-        let text = widget_text(
-            "Health",
-            "ok",
-            ClockTheme::named("evangelion", Style::default()),
-        );
+    fn popup_actions_are_generic_commands_with_widget_defaults() {
+        let mut config = widget_config("health");
+        config.command = vec!["printf".to_string()];
+        config.timeout_secs = 7;
+        config.popup_actions = vec![popup_action_config('d', &["failure details"])];
 
-        assert_eq!(text.lines[0].spans[0].style.fg, Some(Color::Indexed(118)));
-        assert_eq!(text.lines[0].spans[1].style.fg, Some(Color::Indexed(99)));
-        assert_eq!(text.lines[1].spans[0].style.fg, Some(Color::Indexed(103)));
+        let widgets = ClockWidgets::new(vec![config], default_themes());
+        let action = &widgets.widgets[0].popup_actions[0];
+
+        assert_eq!(action.key, 'd');
+        assert_eq!(action.command, vec!["printf", "failure details"]);
+        assert_eq!(action.timeout, Duration::from_secs(7));
+        assert_eq!(popup_title(&widgets.widgets[0], action), "health · details");
     }
 
     #[test]
-    fn ansi_lines_skip_osc_terminated_by_st() {
-        let lines = ansi_lines(
-            "\x1b]8;;https://example.test\x1b\\repo/name\x1b]8;;\x1b\\ ok",
-            Style::default(),
-        );
+    fn popup_action_can_replace_command_and_timeout() {
+        let mut config = widget_config("health");
+        config.popup_actions = vec![ClockWidgetPopupActionConfig {
+            key: 'x',
+            label: None,
+            title: Some("Custom diagnostics".to_string()),
+            command: vec!["printf".to_string(), "%s".to_string()],
+            args: vec!["alternate".to_string()],
+            timeout_secs: Some(3),
+        }];
 
-        assert_eq!(lines.len(), 1);
-        assert_eq!(lines[0].spans[0].content, "repo/name ok");
-    }
+        let widgets = ClockWidgets::new(vec![config], default_themes());
+        let action = &widgets.widgets[0].popup_actions[0];
 
-    #[test]
-    fn ansi_lines_strip_raw_control_characters() {
-        let lines = ansi_lines("left\x07\x08\tcenter\u{009b}right", Style::default());
-
-        assert_eq!(lines.len(), 1);
-        assert_eq!(lines[0].spans[0].content, "left    centerright");
-    }
-
-    #[test]
-    fn ansi_lines_render_common_sgr_attributes() {
-        let lines = ansi_lines(
-            "\x1b[3;4;9;42;48;5;196mstyled\x1b[23;24;29;49m plain",
-            Style::default(),
-        );
-
-        assert_eq!(lines.len(), 1);
-        assert_eq!(lines[0].spans[0].content, "styled");
-        assert_eq!(lines[0].spans[0].style.bg, Some(Color::Indexed(196)));
-        assert!(lines[0].spans[0]
-            .style
-            .add_modifier
-            .contains(Modifier::ITALIC | Modifier::UNDERLINED | Modifier::CROSSED_OUT));
-        assert_eq!(lines[0].spans[1].content, " plain");
-        assert_eq!(lines[0].spans[1].style.bg, None);
-        assert!(!lines[0].spans[1]
-            .style
-            .add_modifier
-            .contains(Modifier::ITALIC | Modifier::UNDERLINED | Modifier::CROSSED_OUT));
-    }
-}
-
-#[cfg(test)]
-mod theme_registry_tests {
-    use super::*;
-    use crate::config::ThemeFile;
-
-    fn registry(toml: &str) -> (ThemeRegistry, Vec<String>) {
-        let file: ThemeFile = toml::from_str(toml).expect("theme.toml should parse");
-        ThemeRegistry::from_file(&file)
-    }
-
-    #[test]
-    fn registered_theme_supplies_every_role() {
-        let (registry, errors) = registry(
-            r##"
-            [themes.flexoki]
-            clock = "#4385BE"
-            text = "#878580"
-            widget = "#CECDC3"
-            title = "#CECDC3"
-            marker = "#3AA99F"
-            "##,
-        );
-        assert!(errors.is_empty(), "{errors:?}");
-
-        let theme = ClockTheme::resolve("flexoki", Style::default(), &registry);
-
-        assert_eq!(theme.clock_style.fg, Some(Color::Rgb(0x43, 0x85, 0xBE)));
-        assert_eq!(theme.text_style.fg, Some(Color::Rgb(0x87, 0x85, 0x80)));
-        assert_eq!(theme.widget_style.fg, Some(Color::Rgb(0xCE, 0xCD, 0xC3)));
+        assert_eq!(action.command, vec!["printf", "%s", "alternate"]);
+        assert_eq!(action.timeout, Duration::from_secs(3));
         assert_eq!(
-            theme.widget_marker_style.fg,
-            Some(Color::Rgb(0x3A, 0xA9, 0x9F))
-        );
-    }
-
-    #[test]
-    fn registered_theme_accepts_palette_indices() {
-        let (registry, errors) = registry(
-            r##"
-            [themes.indexed]
-            clock = "colour171"
-            text = "color208"
-            widget = "103"
-            "##,
-        );
-        assert!(errors.is_empty(), "{errors:?}");
-
-        let theme = ClockTheme::resolve("indexed", Style::default(), &registry);
-
-        assert_eq!(theme.clock_style.fg, Some(Color::Indexed(171)));
-        assert_eq!(theme.text_style.fg, Some(Color::Indexed(208)));
-        assert_eq!(theme.widget_style.fg, Some(Color::Indexed(103)));
-    }
-
-    #[test]
-    fn omitted_roles_inherit_the_base_style() {
-        let (registry, _) = registry(
-            r##"
-            [themes.clockonly]
-            clock = "#4385BE"
-            "##,
-        );
-        let base = Style::default().fg(Color::Indexed(42));
-
-        let theme = ClockTheme::resolve("clockonly", base, &registry);
-
-        assert_eq!(theme.clock_style.fg, Some(Color::Rgb(0x43, 0x85, 0xBE)));
-        assert_eq!(theme.text_style.fg, Some(Color::Indexed(42)));
-        assert_eq!(theme.widget_style.fg, Some(Color::Indexed(42)));
-    }
-
-    #[test]
-    fn registered_theme_overrides_a_builtin_of_the_same_name() {
-        let (registry, _) = registry(
-            r##"
-            [themes.nerv]
-            clock = "#000001"
-            "##,
-        );
-
-        let overridden = ClockTheme::resolve("nerv", Style::default(), &registry);
-        let builtin = ClockTheme::named("nerv", Style::default());
-
-        assert_eq!(overridden.clock_style.fg, Some(Color::Rgb(0, 0, 1)));
-        assert_eq!(builtin.clock_style.fg, Some(Color::Indexed(196)));
-    }
-
-    #[test]
-    fn theme_names_are_case_insensitive() {
-        let (registry, _) = registry(
-            r##"
-            [themes.Flexoki]
-            clock = "#4385BE"
-            "##,
-        );
-
-        for name in ["flexoki", "FLEXOKI", "  Flexoki  "] {
-            let theme = ClockTheme::resolve(name, Style::default(), &registry);
-            assert_eq!(
-                theme.clock_style.fg,
-                Some(Color::Rgb(0x43, 0x85, 0xBE)),
-                "{name} should resolve to the registered theme"
-            );
-        }
-    }
-
-    #[test]
-    fn a_bad_color_drops_only_its_own_theme() {
-        let (registry, errors) = registry(
-            r##"
-            [themes.broken]
-            clock = "#nothex"
-
-            [themes.good]
-            clock = "#4385BE"
-            "##,
-        );
-
-        assert_eq!(errors.len(), 1, "{errors:?}");
-        assert!(errors[0].contains("broken"), "{errors:?}");
-        // The healthy theme survives; the broken one falls back to the builtin
-        // match, which yields the default theme.
-        assert_eq!(
-            ClockTheme::resolve("good", Style::default(), &registry)
-                .clock_style
-                .fg,
-            Some(Color::Rgb(0x43, 0x85, 0xBE))
-        );
-        assert!(!registry.known_names().contains(&"broken".to_string()));
-    }
-
-    #[test]
-    fn known_names_merges_builtins_with_registered_themes() {
-        let (registry, _) = registry(
-            r##"
-            [themes.flexoki]
-            clock = "#4385BE"
-
-            [themes.nerv]
-            clock = "#4385BE"
-            "##,
-        );
-
-        // nerv is both builtin and registered, and must appear once.
-        assert_eq!(
-            registry.known_names(),
-            vec!["default", "evangelion", "flexoki", "nerv"]
-        );
-    }
-
-    #[test]
-    fn accented_theme_names_fold_case_like_ascii_ones() {
-        // to_ascii_lowercase would key this as "café" and look it up as
-        // "cafÉ", so the theme would register and then never be found.
-        let (registry, errors) = registry(
-            r##"
-            # Bare TOML keys are ASCII-only, so an accented name must be quoted.
-            [themes."Café"]
-            clock = "#4385BE"
-            "##,
-        );
-        assert!(errors.is_empty(), "{errors:?}");
-
-        for name in ["café", "CAFÉ", "Café", "  cAfÉ  "] {
-            assert_eq!(
-                ClockTheme::resolve(name, Style::default(), &registry)
-                    .clock_style
-                    .fg,
-                Some(Color::Rgb(0x43, 0x85, 0xBE)),
-                "{name} should resolve to the registered theme"
-            );
-        }
-    }
-
-    #[test]
-    fn registered_names_are_sorted_not_hash_ordered() {
-        // The registry is backed by a HashMap, whose iteration order varies per
-        // run. Unsorted, the Shift+T cycle would reorder itself between runs.
-        let (registry, _) = registry(
-            r##"
-            [themes.zulu]
-            clock = "#4385BE"
-
-            [themes.alpha]
-            clock = "#4385BE"
-
-            [themes.mike]
-            clock = "#4385BE"
-
-            [themes.bravo]
-            clock = "#4385BE"
-            "##,
-        );
-
-        let names = registry.registered_names();
-        assert_eq!(names, vec!["alpha", "bravo", "mike", "zulu"]);
-
-        // Stable across repeated calls on the same registry, too.
-        assert_eq!(registry.registered_names(), names);
-    }
-
-    #[test]
-    fn an_empty_registry_leaves_builtins_untouched() {
-        let registry = ThemeRegistry::default();
-
-        assert_eq!(
-            registry.known_names(),
-            vec!["default", "evangelion", "nerv"]
-        );
-        assert_eq!(
-            ClockTheme::resolve("nerv", Style::default(), &registry)
-                .clock_style
-                .fg,
-            ClockTheme::named("nerv", Style::default()).clock_style.fg
+            popup_title(&widgets.widgets[0], action),
+            "Custom diagnostics"
         );
     }
 }
