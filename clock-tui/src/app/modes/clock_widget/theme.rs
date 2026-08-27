@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use ratatui::style::{Color, Modifier, Style};
 
 use crate::app::parse_color;
-use crate::config::ThemeFile;
+use crate::config::{ThemeFile, ThemeSpec};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ClockTheme {
@@ -46,6 +46,40 @@ struct RegisteredTheme {
 }
 
 impl RegisteredTheme {
+    /// Reads every role, collecting the errors rather than stopping at the
+    /// first: a theme with two bad colours should report both, and one bad
+    /// colour must not silently drop the rest of the file.
+    fn from_spec(name: &str, spec: &ThemeSpec) -> Result<Self, Vec<String>> {
+        let mut errors = Vec::new();
+        let mut role = |role: &str, value: &Option<String>| match value {
+            None => None,
+            Some(value) => match parse_color(value) {
+                Ok(color) => Some(color),
+                Err(error) => {
+                    errors.push(format!("theme '{name}': {role}: {error}"));
+                    None
+                }
+            },
+        };
+
+        let theme = Self {
+            clock: role("clock", &spec.clock),
+            text: role("text", &spec.text),
+            widget: role("widget", &spec.widget),
+            title: role("title", &spec.title),
+            marker: role("marker", &spec.marker),
+            bold_clock: spec.bold_clock,
+            bold_title: spec.bold_title,
+            bold_marker: spec.bold_marker,
+        };
+
+        if errors.is_empty() {
+            Ok(theme)
+        } else {
+            Err(errors)
+        }
+    }
+
     fn to_theme(self, base_style: Style) -> ClockTheme {
         // A role left unset inherits base_style rather than defaulting to some
         // color of ours: that is what lets a theme restyle only the digits.
@@ -91,39 +125,11 @@ impl ThemeRegistry {
                 continue;
             }
 
-            let mut resolve = |role: &str, value: &Option<String>| match value {
-                Some(value) => match parse_color(value) {
-                    Ok(color) => Some(Some(color)),
-                    Err(error) => {
-                        errors.push(format!("theme '{name}': {role}: {error}"));
-                        None
-                    }
-                },
-                None => Some(None),
-            };
-
-            let roles = (
-                resolve("clock", &spec.clock),
-                resolve("text", &spec.text),
-                resolve("widget", &spec.widget),
-                resolve("title", &spec.title),
-                resolve("marker", &spec.marker),
-            );
-
-            if let (Some(clock), Some(text), Some(widget), Some(title), Some(marker)) = roles {
-                themes.insert(
-                    name,
-                    RegisteredTheme {
-                        clock,
-                        text,
-                        widget,
-                        title,
-                        marker,
-                        bold_clock: spec.bold_clock,
-                        bold_title: spec.bold_title,
-                        bold_marker: spec.bold_marker,
-                    },
-                );
+            match RegisteredTheme::from_spec(&name, spec) {
+                Ok(theme) => {
+                    themes.insert(name, theme);
+                }
+                Err(mut theme_errors) => errors.append(&mut theme_errors),
             }
         }
 

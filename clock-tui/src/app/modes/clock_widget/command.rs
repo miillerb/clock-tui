@@ -18,6 +18,70 @@ use super::{
     WORKER_POLL_INTERVAL,
 };
 
+/// The readers draining a child's pipes, joined together so a caller cannot
+/// wait for one and forget the other — which would deadlock a child that
+/// fills the pipe it is still writing to.
+struct ChildOutput {
+    stdout: Option<JoinHandle<Vec<u8>>>,
+    stderr: Option<JoinHandle<Vec<u8>>>,
+}
+
+impl ChildOutput {
+    /// Reads both pipes on their own threads. A child that writes more than
+    /// the pipe buffer blocks until someone reads, so this cannot wait for the
+    /// process first.
+    fn drain(child: &mut Child) -> Self {
+        Self {
+            stdout: child
+                .stdout
+                .take()
+                .map(|mut stdout| thread::spawn(move || read_to_end(&mut stdout))),
+            stderr: child
+                .stderr
+                .take()
+                .map(|mut stderr| thread::spawn(move || read_to_end(&mut stderr))),
+        }
+    }
+
+    fn join(self) -> (Vec<u8>, Vec<u8>) {
+        (join_output(self.stdout), join_output(self.stderr))
+    }
+}
+
+fn spawn_child(
+    command: &[String],
+    theme: String,
+    viewport_width: Option<u16>,
+) -> std::io::Result<Child> {
+    let mut child_command = Command::new(&command[0]);
+    child_command
+        .args(&command[1..])
+        .env(WIDGET_THEME_ENV, theme)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(width) = viewport_width {
+        child_command.env(WIDGET_WIDTH_ENV, width.to_string());
+    }
+
+    // Its own process group, so a timeout can signal the whole tree rather
+    // than only the shell a widget script usually starts with.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        child_command.process_group(0);
+    }
+
+    child_command.spawn()
+}
+
+/// Kills the child, waits for it, and discards whatever it had written. Used
+/// on the paths where the output is not going to be shown anyway.
+fn abandon(child: &mut Child, output: ChildOutput) {
+    terminate_child(child);
+    let _ = child.wait();
+    let _ = output.join();
+}
+
 pub(super) fn run_command(
     command: Vec<String>,
     timeout: Duration,
@@ -29,63 +93,26 @@ pub(super) fn run_command(
         return "[error] missing command".to_string();
     }
 
-    let mut child_command = Command::new(&command[0]);
-    child_command
-        .args(&command[1..])
-        .env(WIDGET_THEME_ENV, theme)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if let Some(width) = viewport_width {
-        child_command.env(WIDGET_WIDTH_ENV, width.to_string());
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        child_command.process_group(0);
-    }
-
-    let mut child = match child_command.spawn() {
+    let mut child = match spawn_child(&command, theme, viewport_width) {
         Ok(child) => child,
-        Err(error) => return format!("[error] failed to start {}: {}", command[0], error),
+        Err(error) => return format!("[error] failed to start {}: {error}", command[0]),
     };
-
-    let stdout = child
-        .stdout
-        .take()
-        .map(|mut stdout| thread::spawn(move || read_to_end(&mut stdout)));
-    let stderr = child
-        .stderr
-        .take()
-        .map(|mut stderr| thread::spawn(move || read_to_end(&mut stderr)));
+    let output = ChildOutput::drain(&mut child);
 
     let started_at = Instant::now();
     loop {
         if cancel.load(Ordering::Relaxed) {
-            terminate_child(&mut child);
-            let _ = child.wait();
-            let _ = join_output(stdout);
-            let _ = join_output(stderr);
+            abandon(&mut child, output);
             return "[cancelled]".to_string();
         }
 
         match child.try_wait() {
-            Ok(Some(_status)) => {
-                let status = match child.wait() {
-                    Ok(status) => status,
-                    Err(error) => {
-                        return format!("[error] failed to wait for {}: {error}", command[0])
-                    }
-                };
-                let stdout = join_output(stdout);
-                let stderr = join_output(stderr);
+            Ok(Some(status)) => {
+                let (stdout, stderr) = output.join();
                 return format_output(status.success(), stdout, stderr);
             }
             Ok(None) if started_at.elapsed() >= timeout => {
-                terminate_child(&mut child);
-                let _ = child.wait();
-                let _ = join_output(stdout);
-                let _ = join_output(stderr);
+                abandon(&mut child, output);
                 return format!("[timeout] command exceeded {}s", timeout.as_secs());
             }
             Ok(None) => thread::sleep(WORKER_POLL_INTERVAL),

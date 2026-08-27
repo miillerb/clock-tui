@@ -123,51 +123,23 @@ impl ClockWidgets {
         let (tx, rx) = mpsc::channel();
         let (popup_tx, popup_rx) = mpsc::channel();
         let now = Instant::now();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let themes = normalize_themes(themes);
-        let groups = collect_groups(&configs);
-        let widgets = configs
-            .into_iter()
-            .map(|config| {
-                let timeout = duration_or_default(config.timeout_secs, DEFAULT_TIMEOUT);
-                let popup_actions = config
-                    .popup_actions
-                    .into_iter()
-                    .map(|action| popup_action(action, &config.command, timeout))
-                    .collect();
-                ClockWidget {
-                    title: config.title,
-                    command: config.command,
-                    popup_actions,
-                    refresh: duration_or_default(config.refresh_secs, DEFAULT_REFRESH),
-                    timeout,
-                    position: config.position,
-                    group: normalize_group(config.group.as_deref()),
-                    output: "Loading...".to_string(),
-                    running: false,
-                    visible: false,
-                    scroll: 0,
-                    next_run: now,
-                    rerun_requested: false,
-                    viewport_width: 0,
-                    handle: None,
-                }
-            })
-            .collect();
 
         Self {
-            widgets,
+            groups: collect_groups(&configs),
+            widgets: configs
+                .into_iter()
+                .map(|config| ClockWidget::from_config(config, now))
+                .collect(),
             tx,
             rx,
-            cancel,
+            cancel: Arc::new(AtomicBool::new(false)),
             viewports: Vec::new(),
             active_widget: None,
-            themes,
+            themes: normalize_themes(themes),
             theme_index: 0,
             theme_registry: ThemeRegistry::default(),
             theme_popup_started_at: None,
             theme_popup_saved: true,
-            groups,
             group_index: 0,
             popup_tx,
             popup_rx,
@@ -194,57 +166,79 @@ impl ClockWidgets {
 
     pub(crate) fn tick(&mut self) {
         let now = Instant::now();
-        let mut finished_handles = Vec::new();
-        let mut popup_finished = false;
+        self.collect_widget_results(now);
+        self.collect_popup_result();
+        self.start_due_widgets(now);
+    }
+
+    /// Takes whatever the workers finished since the last tick. A result that
+    /// arrives after a rerun was requested is dropped: it was produced with the
+    /// old theme or the old width, so showing it would be a step backwards.
+    fn collect_widget_results(&mut self, now: Instant) {
+        let mut finished = Vec::new();
 
         while let Ok(message) = self.rx.try_recv() {
-            if let Some(widget) = self.widgets.get_mut(message.index) {
-                if !widget.rerun_requested {
-                    widget.output = message.output;
-                }
-                widget.clamp_scroll_to_output();
-                widget.running = false;
-                widget.next_run = if widget.rerun_requested {
-                    widget.rerun_requested = false;
-                    now
-                } else {
-                    now + widget.refresh
-                };
-                if let Some(handle) = widget.handle.take() {
-                    finished_handles.push(handle);
-                }
+            let Some(widget) = self.widgets.get_mut(message.index) else {
+                continue;
+            };
+            if !widget.rerun_requested {
+                widget.output = message.output;
             }
+            widget.clamp_scroll_to_output();
+            widget.running = false;
+            widget.next_run = if widget.rerun_requested {
+                widget.rerun_requested = false;
+                now
+            } else {
+                now + widget.refresh
+            };
+            finished.extend(widget.handle.take());
         }
 
-        for handle in finished_handles {
+        for handle in finished {
             let _ = handle.join();
         }
+    }
+
+    /// Accepts a popup result only for the popup still open, so a result from
+    /// one closed in the meantime cannot appear over its replacement.
+    fn collect_popup_result(&mut self) {
+        let mut finished = false;
 
         while let Ok(message) = self.popup_rx.try_recv() {
-            if let Some(popup) = self.popup.as_mut() {
-                if popup.widget_index == message.widget_index
-                    && popup.action_index == message.action_index
-                {
-                    popup.output = message.output;
-                    popup.clamp_scroll(self.popup_viewport);
-                    popup_finished = true;
-                }
+            let Some(popup) = self.popup.as_mut() else {
+                continue;
+            };
+            if popup.widget_index != message.widget_index
+                || popup.action_index != message.action_index
+            {
+                continue;
             }
+            popup.output = message.output;
+            popup.clamp_scroll(self.popup_viewport);
+            finished = true;
         }
-        if popup_finished {
+
+        if finished {
             if let Some(handle) = self.popup_handle.take() {
                 let _ = handle.join();
             }
             self.popup_cancel = None;
         }
+    }
 
+    /// Starts every visible widget whose refresh is due. Hidden widgets and
+    /// widgets outside the active group are skipped, which is what makes a
+    /// hidden group cost no subprocesses.
+    fn start_due_widgets(&mut self, now: Instant) {
         let theme = self.current_theme().to_string();
         let current_group = self.current_group().map(str::to_string);
+
         for (index, widget) in self.widgets.iter_mut().enumerate() {
-            let in_active_group = match widget.group.as_deref() {
-                None => true,
-                Some(group) => current_group.as_deref() == Some(group),
-            };
+            let in_active_group = widget
+                .group
+                .as_deref()
+                .is_none_or(|group| current_group.as_deref() == Some(group));
             if !widget.visible || !in_active_group || widget.running || now < widget.next_run {
                 continue;
             }
@@ -356,79 +350,99 @@ impl ClockWidgets {
             return;
         }
 
-        let row_indices: Vec<usize> = self
-            .widgets
-            .iter()
-            .enumerate()
-            .filter(|(_, widget)| {
-                widget.position == WidgetPosition::Auto && self.in_active_group(widget)
-            })
-            .map(|(index, _)| index)
-            .collect();
-        let bottom_indices: Vec<usize> = self
-            .widgets
-            .iter()
-            .enumerate()
-            .filter(|(_, widget)| {
-                widget.position == WidgetPosition::Bottom && self.in_active_group(widget)
-            })
-            .map(|(index, _)| index)
-            .collect();
-
+        let row_indices = self.indices_at(WidgetPosition::Auto);
+        let bottom_indices = self.indices_at(WidgetPosition::Bottom);
         let row_count = visible_widget_count(terminal_area, row_indices.len());
 
-        // Bottom band: full-width widgets stacked under the row, each just tall
-        // enough for its content. If a row is present it keeps a minimum height.
-        let bottom_budget = if row_count > 0 {
-            area.height.saturating_sub(MIN_WIDGET_ROW_HEIGHT)
-        } else {
-            area.height
-        };
-        let mut bottom_heights = Vec::new();
-        let mut bottom_total: u16 = 0;
-        for &index in &bottom_indices {
-            let widget = &self.widgets[index];
-            let needed = bottom_widget_height(&widget.title(), &widget.output, area.width);
-            let granted = needed.min(bottom_budget.saturating_sub(bottom_total));
-            if granted < MIN_BOTTOM_WIDGET_HEIGHT {
-                bottom_heights.push((index, 0));
-                continue;
-            }
-            bottom_heights.push((index, granted));
-            bottom_total = bottom_total.saturating_add(granted);
-        }
-
+        let bottom_heights = self.bottom_heights(&bottom_indices, area, row_count > 0);
+        let bottom_total: u16 = bottom_heights.iter().map(|(_, height)| height).sum();
         let row_area = Rect {
             height: area.height - bottom_total,
             ..area
         };
-        let mut bottom_y = area.y + row_area.height;
 
-        if row_count > 0 && row_area.height > 0 {
-            let constraints = (0..row_count)
-                .map(|_| Constraint::Ratio(1, row_count as u32))
-                .collect::<Vec<_>>();
-            let chunks = Layout::default()
-                .direction(Direction::Horizontal)
-                .constraints(constraints)
-                .split(row_area);
+        self.render_row(&row_indices[..row_count], row_area, buf, theme);
+        self.render_bottom_band(&bottom_heights, area, area.y + row_area.height, buf, theme);
+    }
 
-            for (&index, chunk) in row_indices.iter().take(row_count).zip(chunks.iter()) {
-                self.render_widget_in(index, padded_widget_area(*chunk), buf, theme);
+    /// Indices of the widgets at `position` that belong to the active group.
+    fn indices_at(&self, position: WidgetPosition) -> Vec<usize> {
+        self.widgets
+            .iter()
+            .enumerate()
+            .filter(|(_, widget)| widget.position == position && self.in_active_group(widget))
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// How tall each bottom widget gets: what its content needs, capped by what
+    /// is left. One that cannot get `MIN_BOTTOM_WIDGET_HEIGHT` gets zero and is
+    /// hidden, because a one-row sliver of a frame is unreadable anyway.
+    fn bottom_heights(
+        &self,
+        indices: &[usize],
+        area: Rect,
+        row_present: bool,
+    ) -> Vec<(usize, u16)> {
+        let budget = if row_present {
+            area.height.saturating_sub(MIN_WIDGET_ROW_HEIGHT)
+        } else {
+            area.height
+        };
+
+        let mut heights = Vec::new();
+        let mut used: u16 = 0;
+        for &index in indices {
+            let widget = &self.widgets[index];
+            let needed = bottom_widget_height(&widget.title(), &widget.output, area.width);
+            let granted = needed.min(budget.saturating_sub(used));
+            if granted < MIN_BOTTOM_WIDGET_HEIGHT {
+                heights.push((index, 0));
+                continue;
             }
+            heights.push((index, granted));
+            used = used.saturating_add(granted);
+        }
+        heights
+    }
+
+    fn render_row(&mut self, indices: &[usize], area: Rect, buf: &mut Buffer, theme: ClockTheme) {
+        if indices.is_empty() || area.height == 0 {
+            return;
         }
 
-        for (index, height) in bottom_heights {
+        let constraints = (0..indices.len())
+            .map(|_| Constraint::Ratio(1, indices.len() as u32))
+            .collect::<Vec<_>>();
+        let chunks = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints(constraints)
+            .split(area);
+
+        for (&index, chunk) in indices.iter().zip(chunks.iter()) {
+            self.render_widget_in(index, padded_widget_area(*chunk), buf, theme);
+        }
+    }
+
+    fn render_bottom_band(
+        &mut self,
+        heights: &[(usize, u16)],
+        area: Rect,
+        mut y: u16,
+        buf: &mut Buffer,
+        theme: ClockTheme,
+    ) {
+        for &(index, height) in heights {
             if height == 0 {
                 continue;
             }
             let band = Rect {
                 x: area.x,
-                y: bottom_y,
+                y,
                 width: area.width,
                 height,
             };
-            bottom_y = bottom_y.saturating_add(height);
+            y = y.saturating_add(height);
             self.render_widget_in(index, padded_widget_area(band), buf, theme);
         }
     }
@@ -670,6 +684,34 @@ impl Drop for ClockWidgets {
 }
 
 impl ClockWidget {
+    /// A widget in its starting state: not running, not yet visible, and due
+    /// immediately, so the first frame after startup already dispatches it.
+    fn from_config(config: ClockWidgetConfig, now: Instant) -> Self {
+        let timeout = duration_or_default(config.timeout_secs, DEFAULT_TIMEOUT);
+        let popup_actions = config
+            .popup_actions
+            .into_iter()
+            .map(|action| popup_action(action, &config.command, timeout))
+            .collect();
+
+        Self {
+            title: config.title,
+            command: config.command,
+            popup_actions,
+            refresh: duration_or_default(config.refresh_secs, DEFAULT_REFRESH),
+            timeout,
+            position: config.position,
+            group: normalize_group(config.group.as_deref()),
+            output: "Loading...".to_string(),
+            running: false,
+            visible: false,
+            scroll: 0,
+            next_run: now,
+            rerun_requested: false,
+            viewport_width: 0,
+            handle: None,
+        }
+    }
     fn set_viewport_width(&mut self, width: u16) {
         if self.viewport_width == width {
             return;

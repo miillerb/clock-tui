@@ -4,6 +4,9 @@
 //! ANSI escapes they emit have to become ratatui spans instead of being
 //! printed literally or stripped away.
 
+use std::iter::Peekable;
+use std::str::Chars;
+
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 
@@ -46,6 +49,34 @@ pub(crate) fn widget_text(title: &str, output: &str, theme: ClockTheme) -> Text<
     Text::from(lines)
 }
 
+/// Reads a CSI sequence — everything after `ESC [` up to its final byte —
+/// and returns the parameters and that byte. `None` when the output ended
+/// mid-sequence, which a command killed by a timeout can produce.
+fn read_csi(chars: &mut Peekable<Chars<'_>>) -> Option<(String, char)> {
+    let mut sequence = String::new();
+    for next in chars.by_ref() {
+        if ('@'..='~').contains(&next) {
+            return Some((sequence, next));
+        }
+        sequence.push(next);
+    }
+    None
+}
+
+/// Consumes an OSC sequence and discards it. OSC sets things like the window
+/// title, which a widget has no business doing from inside its own frame.
+fn skip_osc(chars: &mut Peekable<Chars<'_>>) {
+    while let Some(next) = chars.next() {
+        if next == '\x07' {
+            return;
+        }
+        if next == '\x1b' && chars.peek() == Some(&'\\') {
+            chars.next();
+            return;
+        }
+    }
+}
+
 pub(super) fn ansi_lines(output: &str, base_style: Style) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     let mut spans = Vec::new();
@@ -54,50 +85,27 @@ pub(super) fn ansi_lines(output: &str, base_style: Style) -> Vec<Line<'static>> 
     let mut chars = output.chars().peekable();
 
     while let Some(ch) = chars.next() {
-        if ch == '\n' {
-            push_span(&mut spans, &mut text, style);
-            lines.push(Line::from(spans));
-            spans = Vec::new();
-        } else if ch == '\x1b' {
-            match chars.peek() {
-                Some('[') => {
-                    chars.next();
-                    let mut sequence = String::new();
-                    let mut final_byte = None;
-                    for next in chars.by_ref() {
-                        if ('@'..='~').contains(&next) {
-                            final_byte = Some(next);
-                            break;
-                        }
-                        sequence.push(next);
-                    }
-
-                    if final_byte == Some('m') {
-                        push_span(&mut spans, &mut text, style);
-                        style = apply_sgr_sequence(style, base_style, &sequence);
-                    }
-                }
-                Some(']') => {
-                    chars.next();
-                    while let Some(next) = chars.next() {
-                        if next == '\x07' {
-                            break;
-                        }
-
-                        if next == '\x1b' && chars.peek() == Some(&'\\') {
-                            chars.next();
-                            break;
-                        }
-                    }
-                }
-                _ => {}
+        match ch {
+            '\n' => {
+                push_span(&mut spans, &mut text, style);
+                lines.push(Line::from(std::mem::take(&mut spans)));
             }
-        } else if ch == '\t' {
-            text.push_str("    ");
-        } else if !ch.is_control() {
+            '\x1b' if chars.peek() == Some(&'[') => {
+                chars.next();
+                if let Some((sequence, 'm')) = read_csi(&mut chars) {
+                    push_span(&mut spans, &mut text, style);
+                    style = apply_sgr_sequence(style, base_style, &sequence);
+                }
+            }
+            '\x1b' if chars.peek() == Some(&']') => {
+                chars.next();
+                skip_osc(&mut chars);
+            }
+            '\t' => text.push_str("    "),
             // Widget output can include logs or other externally influenced
-            // text. Never pass raw C0/C1 controls through the terminal backend.
-            text.push(ch);
+            // text. Never pass raw C0/C1 controls through to the backend.
+            _ if !ch.is_control() => text.push(ch),
+            _ => {}
         }
     }
 
@@ -139,14 +147,16 @@ fn apply_sgr_sequence(mut style: Style, base_style: Style, sequence: &str) -> St
             90..=97 => style = style.fg(ansi_color(values[idx] - 60, true)),
             100..=107 => style = style.bg(ansi_color(values[idx] - 70, true)),
             38 | 48 => {
-                if let Some((color, consumed)) = extended_sgr_color(&values, idx) {
-                    style = if values[idx] == 38 {
-                        style.fg(color)
-                    } else {
-                        style.bg(color)
-                    };
-                    idx += consumed;
-                }
+                let Some((color, consumed)) = extended_sgr_color(&values, idx) else {
+                    idx += 1;
+                    continue;
+                };
+                style = if values[idx] == 38 {
+                    style.fg(color)
+                } else {
+                    style.bg(color)
+                };
+                idx += consumed;
             }
             _ => {}
         }

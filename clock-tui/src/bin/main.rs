@@ -7,7 +7,7 @@ use clock_tui::app::App;
 use clock_tui::app::Mode;
 use crossterm::cursor::Show;
 use crossterm::event::{
-    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, MouseEventKind,
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, MouseEvent, MouseEventKind,
 };
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen};
@@ -42,86 +42,117 @@ impl Drop for TerminalSession {
     }
 }
 
+/// Whether the draw loop should keep running after handling one event.
+enum Flow {
+    Continue,
+    Quit,
+}
+
+/// Answers `--list-themes` before the alternate screen is entered, so the
+/// output survives on the user's scrollback like any other CLI query.
+fn print_theme_names() {
+    let (names, errors) = clock_tui::app::list_theme_names();
+    for error in &errors {
+        eprintln!("tclock: {error}");
+    }
+    for name in names {
+        println!("{name}");
+    }
+}
+
+/// Key routing. `q` is reserved and checked first; then popup input, which is
+/// modal; then a widget's own binding, which may shadow a mode switch; and
+/// only then the built-in keys.
+fn on_key(app: &mut App, key: KeyCode) -> Flow {
+    if key == KeyCode::Char('q') {
+        return Flow::Quit;
+    }
+    if app.has_widget_popup_open() {
+        app.on_widget_popup_key(key);
+        return Flow::Continue;
+    }
+    if app.open_widget_popup_action(key) {
+        return Flow::Continue;
+    }
+
+    match key {
+        KeyCode::Char('c') => app.set_mode(Mode::Clock {
+            timezone: None,
+            no_date: false,
+            no_seconds: false,
+            millis: false,
+        }),
+        KeyCode::Char('w') => app.set_mode(Mode::Stopwatch),
+        KeyCode::Char('t') => app.set_mode(Mode::Timer {
+            durations: vec![],
+            titles: vec![],
+            repeat: false,
+            no_millis: false,
+            paused: false,
+            auto_quit: false,
+            execute: vec![],
+        }),
+        KeyCode::Char(' ' | 'T' | 'g' | 'z') | KeyCode::Home | KeyCode::End => app.on_key(key),
+        _ => {}
+    }
+    Flow::Continue
+}
+
+fn on_mouse(app: &mut App, mouse: MouseEvent) {
+    match mouse.kind {
+        MouseEventKind::ScrollDown => app.on_mouse_scroll(mouse.column, mouse.row, 1),
+        MouseEventKind::ScrollUp => app.on_mouse_scroll(mouse.column, mouse.row, -1),
+        _ => {}
+    }
+}
+
+fn draw_loop(
+    app: &mut App,
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+) -> io::Result<()> {
+    while !app.is_ended() {
+        app.tick();
+        terminal.draw(|f| app.ui(f))?;
+
+        if !event::poll(Duration::from_millis(250))? {
+            continue;
+        }
+        match event::read()? {
+            Event::Key(key) => {
+                if let Flow::Quit = on_key(app, key.code) {
+                    return Ok(());
+                }
+            }
+            Event::Mouse(mouse) => on_mouse(app, mouse),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
-    // Parse command line arguments
-    // Must be done first so `--help` isn't printed to the alternate screen.
+    // Parsed first so `--help` isn't printed to the alternate screen.
     let mut app = App::parse();
 
-    // Answered before the alternate screen is entered, so the output survives
-    // on the user's scrollback like any other CLI query.
     if app.list_themes {
-        let (names, errors) = clock_tui::app::list_theme_names();
-        for error in &errors {
-            eprintln!("tclock: {error}");
-        }
-        for name in names {
-            println!("{name}");
-        }
+        print_theme_names();
         return Ok(());
     }
 
-    // Setup terminal. The guard restores raw mode / alternate screen on early errors.
+    // The guard restores raw mode / alternate screen on early errors.
     let terminal_session = TerminalSession::enter()?;
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
 
-    // Load config and initialize app
     app.init_app();
+    draw_loop(&mut app, &mut terminal)?;
 
-    loop {
-        if app.is_ended() {
-            break;
-        }
-        app.tick();
-        terminal.draw(|f| app.ui(f))?;
-
-        if event::poll(Duration::from_millis(250))? {
-            match event::read()? {
-                Event::Key(key) => match key.code {
-                    KeyCode::Char('q') => break,
-                    _ if app.has_widget_popup_open() => app.on_widget_popup_key(key.code),
-                    _ if app.open_widget_popup_action(key.code) => {}
-                    KeyCode::Char(' ') => app.on_key(KeyCode::Char(' ')),
-                    KeyCode::Char('c') => app.set_mode(Mode::Clock {
-                        timezone: None,
-                        no_date: false,
-                        no_seconds: false,
-                        millis: false,
-                    }),
-                    KeyCode::Char('w') => app.set_mode(Mode::Stopwatch),
-                    KeyCode::Char('t') => app.set_mode(Mode::Timer {
-                        durations: vec![],
-                        titles: vec![],
-                        repeat: false,
-                        no_millis: false,
-                        paused: false,
-                        auto_quit: false,
-                        execute: vec![],
-                    }),
-                    KeyCode::Char('T')
-                    | KeyCode::Char('g')
-                    | KeyCode::Char('z')
-                    | KeyCode::Home
-                    | KeyCode::End => app.on_key(key.code),
-                    _ => {}
-                },
-                Event::Mouse(mouse) => match mouse.kind {
-                    MouseEventKind::ScrollDown => app.on_mouse_scroll(mouse.column, mouse.row, 1),
-                    MouseEventKind::ScrollUp => app.on_mouse_scroll(mouse.column, mouse.row, -1),
-                    _ => {}
-                },
-                _ => {}
-            }
-        }
-    }
-
-    // Restore terminal before printing exit messages.
+    // Restore the terminal before printing exit messages: on_exit writes to
+    // the real screen, which the alternate screen would otherwise swallow.
     terminal.show_cursor()?;
     drop(terminal);
     drop(terminal_session);
 
-    // Perform logic such as printing the stopwatch time.
-    // Must be done after leaving alternate screen.
     app.on_exit();
     io::stdout().flush()?;
 

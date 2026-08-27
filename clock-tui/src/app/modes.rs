@@ -90,6 +90,9 @@ fn should_flash(duration: Duration) -> bool {
     duration.num_milliseconds().abs() % FLASH_PERIOD_MILLIS < FLASH_ON_MILLIS
 }
 
+/// Draws `text` centered in `area`, with an optional header above and footer
+/// below. Both labels are placed relative to the text block rather than to the
+/// area, so they stay attached to the clock as its size changes.
 fn render_centered(
     area: Rect,
     buf: &mut Buffer,
@@ -98,7 +101,22 @@ fn render_centered(
     footer: Option<String>,
     label_style: Style,
 ) {
-    let text_size = text.size();
+    let text_area = centered_text_area(area, text.size(), header_line_count(&header));
+    text.clone().render(text_area, buf);
+    render_header(area, buf, header, text_area, label_style);
+    render_footer(area, buf, footer, text_area, label_style);
+}
+
+fn header_line_count(header: &Option<String>) -> u16 {
+    header
+        .as_ref()
+        .map(|text| text.lines().count() as u16)
+        .unwrap_or(0)
+}
+
+/// Centers the text block, then nudges it down one row when the header would
+/// otherwise sit flush against the top border with room to spare below.
+fn centered_text_area(area: Rect, text_size: (u16, u16), header_lines: u16) -> Rect {
     let mut text_area = Rect {
         x: area.x + (area.width.saturating_sub(text_size.0)) / 2,
         y: area.y + (area.height.saturating_sub(text_size.1)) / 2,
@@ -106,51 +124,62 @@ fn render_centered(
         height: min(text_size.1, area.height),
     };
 
-    let header_lines = header
-        .as_ref()
-        .map(|text| text.lines().count() as u16)
-        .unwrap_or(0);
-
     if header_lines > 0
         && area.top() + 1 + header_lines == text_area.top()
         && text_area.bottom() < area.bottom()
     {
         text_area.y += 1;
     }
+    text_area
+}
 
-    text.clone().render(text_area, buf);
-
-    let render_text_center = |text: &str, top: u16, buf: &mut Buffer| {
-        // Character count, not byte length: an accented pt-BR header such as
-        // "Sábado, 1 de março de 2026" is longer in bytes than on screen, and
-        // byte length shifts it left of center by exactly the accent count.
-        let text_len = text.chars().count() as u16;
-        let paragrahp = Paragraph::new(Span::from(text)).style(label_style);
-
-        let para_area = Rect {
-            x: area.left() + (area.width.saturating_sub(text_len)) / 2,
-            y: top,
-            width: min(text_len, area.width),
-            height: min(1, area.height),
-        };
-        paragrahp.render(para_area, buf);
+fn render_label_centered(area: Rect, buf: &mut Buffer, text: &str, top: u16, style: Style) {
+    // Character count, not byte length: an accented pt-BR header such as
+    // "Sábado, 1 de março de 2026" is longer in bytes than on screen, and byte
+    // length shifts it left of center by exactly the accent count.
+    let text_len = text.chars().count() as u16;
+    let para_area = Rect {
+        x: area.left() + (area.width.saturating_sub(text_len)) / 2,
+        y: top,
+        width: min(text_len, area.width),
+        height: min(1, area.height),
     };
+    Paragraph::new(Span::from(text))
+        .style(style)
+        .render(para_area, buf);
+}
 
-    // A multi-line header stacks upward from the row just above the clock, so
-    // the single-line case lands on exactly the row it always did.
-    if let Some(text) = header {
-        if area.top() + 1 + header_lines <= text_area.top() {
-            let first_row = text_area.top() - 1 - header_lines;
-            for (offset, line) in text.lines().enumerate() {
-                render_text_center(line, first_row + offset as u16, buf);
-            }
-        }
+/// A multi-line header stacks upward from the row just above the clock, so the
+/// single-line case lands on exactly the row it always did.
+fn render_header(
+    area: Rect,
+    buf: &mut Buffer,
+    header: Option<String>,
+    text_area: Rect,
+    style: Style,
+) {
+    let Some(header) = header else { return };
+    let lines = header.lines().count() as u16;
+    if area.top() + 1 + lines > text_area.top() {
+        return;
     }
 
-    if let Some(text) = footer {
-        if area.bottom() >= text_area.bottom() + 2 {
-            render_text_center(text.as_str(), text_area.bottom() + 1, buf);
-        }
+    let first_row = text_area.top() - 1 - lines;
+    for (offset, line) in header.lines().enumerate() {
+        render_label_centered(area, buf, line, first_row + offset as u16, style);
+    }
+}
+
+fn render_footer(
+    area: Rect,
+    buf: &mut Buffer,
+    footer: Option<String>,
+    text_area: Rect,
+    style: Style,
+) {
+    let Some(footer) = footer else { return };
+    if area.bottom() >= text_area.bottom() + 2 {
+        render_label_centered(area, buf, &footer, text_area.bottom() + 1, style);
     }
 }
 

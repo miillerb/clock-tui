@@ -1,4 +1,7 @@
-use std::{path::PathBuf, sync::OnceLock};
+use std::{
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
 
 use chrono::DateTime;
 use chrono::Duration;
@@ -28,7 +31,21 @@ use self::modes::Timer;
 
 pub mod modes;
 
-#[derive(Debug, Subcommand)]
+impl Default for Mode {
+    /// Clock mode with everything left to the config file, which is what
+    /// tclock starts in when neither the command line nor `[default] mode`
+    /// names one.
+    fn default() -> Self {
+        Mode::Clock {
+            no_date: false,
+            millis: false,
+            no_seconds: false,
+            timezone: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Subcommand)]
 pub enum Mode {
     /// The clock mode displays the current time, the default mode.
     Clock {
@@ -150,9 +167,7 @@ impl App {
     }
 
     pub fn init_app(&mut self) {
-        // Load config
         let config = Config::load();
-        let default_config = config.as_ref().map(|c| &c.default);
         let theme_state_path = Config::state_path();
         let persisted_theme = theme_state_path
             .as_deref()
@@ -164,169 +179,110 @@ impl App {
         self.stopwatch = None;
         self.countdown = None;
 
-        // default mode
-        if self.mode.is_none() {
-            self.mode = default_config.map(|c| match c.mode.as_str() {
-                "timer" => {
-                    let timer_config = config.as_ref().map(|c| &c.timer);
-                    Mode::Timer {
-                        durations: timer_config
-                            .map(configured_timer_durations)
-                            .unwrap_or_else(default_timer_config_durations),
-                        titles: timer_config.map(|c| c.titles.clone()).unwrap_or_default(),
-                        repeat: timer_config.map(|c| c.repeat).unwrap_or(false),
-                        no_millis: !timer_config.map(|c| c.show_millis).unwrap_or(true),
-                        paused: timer_config.map(|c| c.start_paused).unwrap_or(false),
-                        auto_quit: timer_config.map(|c| c.auto_quit).unwrap_or(false),
-                        execute: timer_config.map(|c| c.execute.clone()).unwrap_or_default(),
-                    }
-                }
-                "stopwatch" => Mode::Stopwatch,
-                "countdown" => {
-                    let countdown_config = config.as_ref().map(|c| &c.countdown);
-                    Mode::Countdown {
-                        time: countdown_config
-                            .and_then(|c| c.time.as_ref())
-                            .and_then(|t| parse_datetime(t).ok())
-                            .unwrap_or_else(Local::now),
-                        title: countdown_config.map(|c| c.title.clone()).unwrap_or(None),
-                        continue_on_zero: countdown_config
-                            .map(|c| c.continue_on_zero)
-                            .unwrap_or(false),
-                        reverse: countdown_config.map(|c| c.reverse).unwrap_or(false),
-                        millis: countdown_config.map(|c| c.show_millis).unwrap_or(false),
-                    }
-                }
-                _ => {
-                    let clock_config = config.as_ref().map(|c| &c.clock);
-                    Mode::Clock {
-                        no_date: !clock_config.map(|c| c.show_date).unwrap_or(true),
-                        millis: clock_config.map(|c| c.show_millis).unwrap_or(false),
-                        no_seconds: !clock_config.map(|c| c.show_seconds).unwrap_or(true),
-                        timezone: clock_config.and_then(|c| c.timezone),
-                    }
-                }
-            });
-        }
-
-        // set default color and size
-        if self.color.is_none() {
-            self.color = default_config
-                .map(|c| parse_color(&c.color).unwrap_or(Color::Green))
-                .or(Some(Color::Green));
-        }
-        if self.size.is_none() {
-            self.size = default_config
-                .map(|c| c.size)
-                .filter(|size| *size > 0)
-                .or(Some(DEFAULT_CLOCK_SIZE));
-        }
+        self.apply_defaults(config.as_ref());
 
         let style = Style::default().fg(self.color.unwrap_or(Color::Green));
         let size = self.size.unwrap_or(DEFAULT_CLOCK_SIZE);
+        let mode = self.mode.clone().unwrap_or_default();
 
-        // initialize the clock mode
-        match self.mode.as_ref().unwrap_or(&Mode::Clock {
-            no_date: false,
-            millis: false,
-            no_seconds: false,
-            timezone: None,
-        }) {
+        match mode {
             Mode::Clock {
                 no_date,
                 no_seconds,
                 millis,
                 timezone,
             } => {
-                let clock_config = config.as_ref().map(|c| &c.clock);
-
-                // Themes registered in theme.toml, on top of the built-ins. A
-                // rejected theme is reported and skipped rather than aborting:
-                // the clock still has to draw.
-                let (registry, errors) = ThemeRegistry::from_file(&ThemeFile::load());
-                for error in errors {
-                    eprintln!("tclock: {error}");
-                }
-
-                let widget_themes = resolve_widget_themes(
-                    self.theme.as_deref(),
-                    std::env::var(WIDGET_THEME_ENV).ok().as_deref(),
+                self.clock = Some(self.build_clock(
+                    config.as_ref(),
                     persisted_theme.as_deref(),
-                    clock_config
-                        .map(|c| c.widget_themes.clone())
-                        .unwrap_or_default(),
-                    registry.registered_names(),
-                );
-                let mut clock = Clock::new(
                     size,
                     style,
-                    !no_date && clock_config.map(|c| c.show_date).unwrap_or(true),
-                    *millis || clock_config.map(|c| c.show_millis).unwrap_or(false),
-                    !no_seconds && clock_config.map(|c| c.show_seconds).unwrap_or(true),
-                    timezone.or_else(|| clock_config.and_then(|c| c.timezone)),
-                    clock_config.map(|c| c.widgets.clone()).unwrap_or_default(),
-                    widget_themes,
-                );
-                clock.set_theme_registry(registry);
-
-                self.clock = Some(clock);
-            }
-            Mode::Timer {
-                durations,
-                titles,
-                repeat,
-                no_millis,
-                paused,
-                auto_quit,
-                execute,
-            } => {
-                let timer_config = config.as_ref().map(|c| &c.timer);
-                let format = if *no_millis {
-                    DurationFormat::HourMinSec
-                } else {
-                    DurationFormat::HourMinSecDeci
-                };
-                self.timer = Some(Timer::new(
-                    size,
-                    style,
-                    durations.to_owned(),
-                    titles.to_owned(),
-                    *repeat || timer_config.map(|c| c.repeat).unwrap_or(false),
-                    format,
-                    *paused || timer_config.map(|c| c.start_paused).unwrap_or(false),
-                    *auto_quit || timer_config.map(|c| c.auto_quit).unwrap_or(false),
-                    execute.to_owned(),
-                ));
-            }
-            Mode::Stopwatch => {
-                self.stopwatch = Some(Stopwatch::new(size, style));
-            }
-            Mode::Countdown {
-                time,
-                title,
-                continue_on_zero,
-                reverse,
-                millis,
-            } => {
-                let countdown_config = config.as_ref().map(|c| &c.countdown);
-                self.countdown = Some(Countdown {
-                    size,
-                    style,
-                    time: *time,
-                    title: title.to_owned(),
-                    continue_on_zero: *continue_on_zero
-                        || countdown_config
-                            .map(|c| c.continue_on_zero)
-                            .unwrap_or(false),
-                    reverse: *reverse || countdown_config.map(|c| c.reverse).unwrap_or(false),
-                    format: if *millis || countdown_config.map(|c| c.show_millis).unwrap_or(false) {
-                        DurationFormat::HourMinSecDeci
-                    } else {
-                        DurationFormat::HourMinSec
+                    ClockFlags {
+                        no_date,
+                        no_seconds,
+                        millis,
+                        timezone,
                     },
-                })
+                ))
+            }
+            Mode::Timer { .. } => {
+                self.timer = Some(build_timer(config.as_ref(), size, style, mode))
+            }
+            Mode::Stopwatch => self.stopwatch = Some(Stopwatch::new(size, style)),
+            Mode::Countdown { .. } => {
+                self.countdown = Some(build_countdown(config.as_ref(), size, style, mode))
             }
         }
+    }
+
+    /// Fills in what the command line left unset from the config file, so the
+    /// steps after this read one resolved value instead of each re-deciding
+    /// between a flag, a config key and a built-in default.
+    fn apply_defaults(&mut self, config: Option<&Config>) {
+        let default_config = config.map(|c| &c.default);
+
+        if self.mode.is_none() {
+            self.mode = default_config.map(|c| mode_from_config(&c.mode, config));
+        }
+        if self.color.is_none() {
+            self.color = Some(
+                default_config
+                    .map(|c| parse_color(&c.color).unwrap_or(Color::Green))
+                    .unwrap_or(Color::Green),
+            );
+        }
+        if self.size.is_none() {
+            self.size = Some(
+                default_config
+                    .map(|c| c.size)
+                    .filter(|size| *size > 0)
+                    .unwrap_or(DEFAULT_CLOCK_SIZE),
+            );
+        }
+    }
+
+    fn build_clock(
+        &self,
+        config: Option<&Config>,
+        persisted_theme: Option<&str>,
+        size: u16,
+        style: Style,
+        flags: ClockFlags,
+    ) -> Clock {
+        let clock_config = config.map(|c| &c.clock);
+
+        // Themes registered in theme.toml, on top of the built-ins. A rejected
+        // theme is reported and skipped rather than aborting: the clock still
+        // has to draw.
+        let (registry, errors) = ThemeRegistry::from_file(&ThemeFile::load());
+        for error in errors {
+            eprintln!("tclock: {error}");
+        }
+
+        let widget_themes = resolve_widget_themes(
+            self.theme.as_deref(),
+            std::env::var(WIDGET_THEME_ENV).ok().as_deref(),
+            persisted_theme,
+            clock_config
+                .map(|c| c.widget_themes.clone())
+                .unwrap_or_default(),
+            registry.registered_names(),
+        );
+
+        let mut clock = Clock::new(
+            size,
+            style,
+            !flags.no_date && clock_config.map(|c| c.show_date).unwrap_or(true),
+            flags.millis || clock_config.map(|c| c.show_millis).unwrap_or(false),
+            !flags.no_seconds && clock_config.map(|c| c.show_seconds).unwrap_or(true),
+            flags
+                .timezone
+                .or_else(|| clock_config.and_then(|c| c.timezone)),
+            clock_config.map(|c| c.widgets.clone()).unwrap_or_default(),
+            widget_themes,
+        );
+        clock.set_theme_registry(registry);
+        clock
     }
 
     pub fn ui(&mut self, f: &mut Frame) {
@@ -348,28 +304,42 @@ impl App {
     }
 
     pub fn on_key(&mut self, key: KeyCode) {
-        let theme_state_path = self.theme_state_path.as_deref();
-        if let Some(w) = self.clock.as_mut() {
-            match key {
-                KeyCode::Char('T') => {
-                    if let Some(theme) = w.cycle_widget_theme() {
-                        let saved = theme_state_path
-                            .is_some_and(|path| Config::save_selected_theme(path, &theme).is_ok());
-                        if !saved {
-                            w.mark_theme_not_saved();
-                        }
-                    }
-                }
-                KeyCode::Char('g') => w.cycle_widget_group(),
-                KeyCode::Char('z') => w.toggle_widgets(),
-                KeyCode::Home => w.scroll_active_widget_to_top(),
-                KeyCode::End => w.scroll_active_widget_to_bottom(),
-                _ => {}
-            }
-        } else if let Some(w) = self.timer.as_mut() {
-            handle_key(w, key);
-        } else if let Some(w) = self.stopwatch.as_mut() {
-            handle_key(w, key);
+        let Some(clock) = self.clock.as_mut() else {
+            self.forward_key_to_running_mode(key);
+            return;
+        };
+
+        match key {
+            KeyCode::Char('T') => Self::cycle_theme(clock, self.theme_state_path.as_deref()),
+            KeyCode::Char('g') => clock.cycle_widget_group(),
+            KeyCode::Char('z') => clock.toggle_widgets(),
+            KeyCode::Home => clock.scroll_active_widget_to_top(),
+            KeyCode::End => clock.scroll_active_widget_to_bottom(),
+            _ => {}
+        }
+    }
+
+    /// Clock mode owns none of the pause/resume keys, so they only reach the
+    /// mode that is actually running.
+    fn forward_key_to_running_mode(&mut self, key: KeyCode) {
+        if let Some(timer) = self.timer.as_mut() {
+            handle_key(timer, key);
+        } else if let Some(stopwatch) = self.stopwatch.as_mut() {
+            handle_key(stopwatch, key);
+        }
+    }
+
+    /// Cycles to the next theme and persists it. A failed write is reported in
+    /// the popup rather than swallowed: the theme still changed for this run,
+    /// but it will not come back on the next one.
+    fn cycle_theme(clock: &mut Clock, state_path: Option<&Path>) {
+        let Some(theme) = clock.cycle_widget_theme() else {
+            return;
+        };
+        let saved =
+            state_path.is_some_and(|path| Config::save_selected_theme(path, &theme).is_ok());
+        if !saved {
+            clock.mark_theme_not_saved();
         }
     }
 
@@ -566,6 +536,130 @@ fn resolve_widget_themes(
 /// the client terminal's scheme: the same `blue` that is legible under one
 /// scheme can land a few points from the background under another, and nothing
 /// here can tell which case it is in. An index or a hex triplet is absolute.
+/// The `Mode::Clock` flags that came from the command line, grouped so
+/// `build_clock` takes one argument instead of four in a row that a caller
+/// could silently transpose.
+struct ClockFlags {
+    no_date: bool,
+    no_seconds: bool,
+    millis: bool,
+    timezone: Option<Tz>,
+}
+
+/// The mode named by `[default] mode`, with that mode's own config section
+/// supplying its starting values.
+fn mode_from_config(name: &str, config: Option<&Config>) -> Mode {
+    match name {
+        "timer" => timer_mode_from_config(config),
+        "stopwatch" => Mode::Stopwatch,
+        "countdown" => countdown_mode_from_config(config),
+        _ => clock_mode_from_config(config),
+    }
+}
+
+fn timer_mode_from_config(config: Option<&Config>) -> Mode {
+    let timer = config.map(|c| &c.timer);
+    Mode::Timer {
+        durations: timer
+            .map(configured_timer_durations)
+            .unwrap_or_else(default_timer_config_durations),
+        titles: timer.map(|c| c.titles.clone()).unwrap_or_default(),
+        repeat: timer.map(|c| c.repeat).unwrap_or(false),
+        no_millis: !timer.map(|c| c.show_millis).unwrap_or(true),
+        paused: timer.map(|c| c.start_paused).unwrap_or(false),
+        auto_quit: timer.map(|c| c.auto_quit).unwrap_or(false),
+        execute: timer.map(|c| c.execute.clone()).unwrap_or_default(),
+    }
+}
+
+fn countdown_mode_from_config(config: Option<&Config>) -> Mode {
+    let countdown = config.map(|c| &c.countdown);
+    Mode::Countdown {
+        time: countdown
+            .and_then(|c| c.time.as_ref())
+            .and_then(|time| parse_datetime(time).ok())
+            .unwrap_or_else(Local::now),
+        title: countdown.and_then(|c| c.title.clone()),
+        continue_on_zero: countdown.map(|c| c.continue_on_zero).unwrap_or(false),
+        reverse: countdown.map(|c| c.reverse).unwrap_or(false),
+        millis: countdown.map(|c| c.show_millis).unwrap_or(false),
+    }
+}
+
+fn clock_mode_from_config(config: Option<&Config>) -> Mode {
+    let clock = config.map(|c| &c.clock);
+    Mode::Clock {
+        no_date: !clock.map(|c| c.show_date).unwrap_or(true),
+        millis: clock.map(|c| c.show_millis).unwrap_or(false),
+        no_seconds: !clock.map(|c| c.show_seconds).unwrap_or(true),
+        timezone: clock.and_then(|c| c.timezone),
+    }
+}
+
+/// A command-line flag turns its feature on; the config key is the default
+/// when the flag is absent. So every field is `flag || configured`, never the
+/// flag alone, which would make `[timer] repeat = true` unreachable.
+fn build_timer(config: Option<&Config>, size: u16, style: Style, mode: Mode) -> Timer {
+    let Mode::Timer {
+        durations,
+        titles,
+        repeat,
+        no_millis,
+        paused,
+        auto_quit,
+        execute,
+    } = mode
+    else {
+        unreachable!("build_timer is only called for Mode::Timer")
+    };
+    let timer = config.map(|c| &c.timer);
+
+    Timer::new(
+        size,
+        style,
+        durations,
+        titles,
+        repeat || timer.map(|c| c.repeat).unwrap_or(false),
+        if no_millis {
+            DurationFormat::HourMinSec
+        } else {
+            DurationFormat::HourMinSecDeci
+        },
+        paused || timer.map(|c| c.start_paused).unwrap_or(false),
+        auto_quit || timer.map(|c| c.auto_quit).unwrap_or(false),
+        execute,
+    )
+}
+
+fn build_countdown(config: Option<&Config>, size: u16, style: Style, mode: Mode) -> Countdown {
+    let Mode::Countdown {
+        time,
+        title,
+        continue_on_zero,
+        reverse,
+        millis,
+    } = mode
+    else {
+        unreachable!("build_countdown is only called for Mode::Countdown")
+    };
+    let countdown = config.map(|c| &c.countdown);
+
+    Countdown {
+        size,
+        style,
+        time,
+        title,
+        continue_on_zero: continue_on_zero
+            || countdown.map(|c| c.continue_on_zero).unwrap_or(false),
+        reverse: reverse || countdown.map(|c| c.reverse).unwrap_or(false),
+        format: if millis || countdown.map(|c| c.show_millis).unwrap_or(false) {
+            DurationFormat::HourMinSecDeci
+        } else {
+            DurationFormat::HourMinSec
+        },
+    }
+}
+
 pub(crate) fn parse_color(s: &str) -> Result<Color, String> {
     let s = s.to_lowercase();
     let s = s.trim();
