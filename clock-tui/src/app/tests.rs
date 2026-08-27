@@ -212,50 +212,82 @@ fn clock_routes_arbitrary_widget_popup_keys_and_escape_closes() {
     assert!(!app.open_widget_popup_action(KeyCode::F(1)));
 }
 
-#[test]
-fn theme_precedence_reorders_widget_themes() {
-    let builtins = || {
-        vec![
-            "default".to_string(),
-            "evangelion".to_string(),
-            "nerv".to_string(),
-        ]
-    };
+fn builtin_theme_names() -> Vec<String> {
+    vec![
+        "default".to_string(),
+        "evangelion".to_string(),
+        "nerv".to_string(),
+    ]
+}
 
+#[test]
+fn configured_order_is_kept_when_nothing_requests_a_theme() {
     assert_eq!(
-        resolve_widget_themes(None, None, None, builtins(), Vec::new()),
+        resolve_widget_themes(None, None, None, builtin_theme_names(), Vec::new()),
         vec!["default", "evangelion", "nerv"]
     );
+}
+
+#[test]
+fn a_requested_theme_moves_to_the_front_of_the_cycle() {
+    let env = resolve_widget_themes(None, Some("nerv"), None, builtin_theme_names(), Vec::new());
+    let persisted =
+        resolve_widget_themes(None, None, Some("nerv"), builtin_theme_names(), Vec::new());
+
+    assert_eq!(env, vec!["nerv", "default", "evangelion"]);
+    assert_eq!(persisted, env, "env and persisted rotate the same way");
     assert_eq!(
-        resolve_widget_themes(None, Some("nerv"), None, builtins(), Vec::new()),
-        vec!["nerv", "default", "evangelion"]
-    );
-    assert_eq!(
-        resolve_widget_themes(None, None, Some("nerv"), builtins(), Vec::new()),
-        vec!["nerv", "default", "evangelion"]
-    );
-    assert_eq!(
-        resolve_widget_themes(None, None, Some("evangelion"), builtins(), Vec::new()),
+        resolve_widget_themes(
+            None,
+            None,
+            Some("evangelion"),
+            builtin_theme_names(),
+            Vec::new()
+        ),
         vec!["evangelion", "nerv", "default"]
     );
+}
+
+#[test]
+fn the_environment_outranks_the_persisted_selection() {
     assert_eq!(
         resolve_widget_themes(
             None,
             Some("evangelion"),
             Some("nerv"),
-            builtins(),
+            builtin_theme_names(),
             Vec::new(),
         ),
         vec!["evangelion", "default", "nerv"]
     );
     assert_eq!(
-        resolve_widget_themes(None, None, Some("missing"), builtins(), Vec::new()),
+        resolve_widget_themes(
+            Some("default"),
+            Some("nerv"),
+            None,
+            builtin_theme_names(),
+            Vec::new()
+        ),
         vec!["default", "evangelion", "nerv"]
     );
+}
+
+#[test]
+fn an_unknown_requested_theme_is_ignored_or_prepended() {
+    // A persisted name that is no longer configured is dropped: it would be a
+    // ghost entry in the cycle for a theme the user deleted.
     assert_eq!(
-        resolve_widget_themes(Some("default"), Some("nerv"), None, builtins(), Vec::new(),),
+        resolve_widget_themes(
+            None,
+            None,
+            Some("missing"),
+            builtin_theme_names(),
+            Vec::new()
+        ),
         vec!["default", "evangelion", "nerv"]
     );
+    // An explicit --theme is honoured even when unconfigured: the user asked
+    // for it on this run.
     assert_eq!(
         resolve_widget_themes(
             Some("eva"),
