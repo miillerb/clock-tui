@@ -1,7 +1,5 @@
 use ratatui::{buffer::Buffer, layout::Rect, style::Style};
 
-use crate::clock_text::{point::Point, CHARACTER_SPACING};
-
 use super::Font;
 
 pub struct BricksFont {
@@ -23,37 +21,34 @@ impl BricksFont {
     ///   vec![0, 6] is  "██████"
     ///   vec![2, 2] is  "  ██"
     ///   vec![0, 2, 2, 2] is  "██  ██"
-    fn draw_row(
-        start: Point,
-        row: Vec<u16>,
-        size: u16,
-        style: Style,
-        area_right: u16,
-        area_bottom: u16,
-        buf: &mut Buffer,
-    ) {
-        let mut p = start;
+    fn draw_row(&self, row: &[u16], x: u16, y: u16, area: Rect, style: Style, buf: &mut Buffer) {
+        let mut column = x;
         let mut on = false;
-        for len in row {
-            let len = len.saturating_mul(size);
-            if p.0 >= area_right {
+        for &len in row {
+            let len = len.saturating_mul(self.size);
+            if column >= area.right() {
                 break;
             }
 
             if on {
-                let s = std::cmp::min(len, area_right - p.0);
-                let line = "█".repeat(s as usize);
-                for r in 0..size {
-                    let y = p.1 + r;
-                    if y >= area_bottom {
-                        break;
-                    }
-                    buf.set_string(p.0, y, line.as_str(), style);
-                }
+                self.fill_run(column, y, len, area, style, buf);
             }
 
-            p.0 = p.0.saturating_add(len);
+            column = column.saturating_add(len);
             on = !on;
+        }
+    }
+
+    /// Paints one "on" run as `size` identical rows of full blocks. Half blocks
+    /// are deliberately absent: see AGENTS.md, "Mostrador do relógio".
+    fn fill_run(&self, x: u16, y: u16, len: u16, area: Rect, style: Style, buf: &mut Buffer) {
+        let line = "█".repeat(len.min(area.right() - x) as usize);
+        for row in 0..self.size {
+            let y = y.saturating_add(row);
+            if y >= area.bottom() {
+                break;
+            }
+            buf.set_string(x, y, line.as_str(), style);
         }
     }
 
@@ -105,6 +100,16 @@ impl BricksFont {
             _ => None,
         }
     }
+}
+
+impl Font for BricksFont {
+    fn get_char_width(&self) -> u16 {
+        GLYPH_COLUMNS.saturating_mul(self.size)
+    }
+
+    fn get_char_height(&self) -> u16 {
+        GLYPH_ROWS.saturating_mul(self.size)
+    }
 
     fn draw_char_in_area(
         &self,
@@ -115,52 +120,15 @@ impl BricksFont {
         style: Style,
         buf: &mut Buffer,
     ) {
-        if let Some(matrix) = Self::get_char_matrix(c) {
-            let mut start = Point(x, y);
-            for row in matrix {
-                Self::draw_row(
-                    start,
-                    row,
-                    self.size,
-                    style,
-                    area.right(),
-                    area.bottom(),
-                    buf,
-                );
-                start.1 += self.size;
-            }
-        }
-    }
-}
-
-impl Font for BricksFont {
-    fn get_char(&self, _c: char) -> Option<&[Point]> {
-        None // We don't use points for BricksFont
-    }
-
-    fn get_char_width(&self) -> u16 {
-        GLYPH_COLUMNS.saturating_mul(self.size)
-    }
-
-    fn get_char_height(&self) -> u16 {
-        GLYPH_ROWS.saturating_mul(self.size)
-    }
-
-    fn draw_char(&self, c: char, x: u16, y: u16, style: Style, buf: &mut Buffer) {
-        self.draw_char_in_area(c, x, y, buf.area, style, buf);
-    }
-
-    fn draw_str(&self, s: &str, area: Rect, style: Style, buf: &mut Buffer) {
-        let mut x = area.x;
-        let y = area.y;
-        for c in s.chars() {
-            if x.saturating_add(self.get_char_width()) > area.right() {
+        let Some(matrix) = Self::get_char_matrix(c) else {
+            return;
+        };
+        for (index, row) in matrix.iter().enumerate() {
+            let y = y.saturating_add((index as u16).saturating_mul(self.size));
+            if y >= area.bottom() {
                 break;
             }
-            self.draw_char_in_area(c, x, y, area, style, buf);
-            x = x
-                .saturating_add(self.get_char_width())
-                .saturating_add(CHARACTER_SPACING);
+            self.draw_row(row, x, y, area, style, buf);
         }
     }
 }

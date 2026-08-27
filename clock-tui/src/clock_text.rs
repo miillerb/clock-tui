@@ -3,7 +3,6 @@ use ratatui::{style::Style, widgets::Widget};
 use crate::clock_text::font::Font;
 
 pub mod font;
-pub mod point;
 
 pub(crate) const CHARACTER_SPACING: u16 = 2;
 
