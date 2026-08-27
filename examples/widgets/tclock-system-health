@@ -58,8 +58,13 @@
 #                                   cgroups are always benign — containers
 #                                   without an init never reap)
 #   --disk-warn N / --disk-crit N   storage usage thresholds (default 85 / 95)
-#   --left-col N                    left column visible width (default 44)
-#   --single-column                 stack all rows instead of pairing
+#   --width N                       total width available to the widget
+#                                   (default $TCLOCK_WIDGET_WIDTH, which tclock
+#                                   sets to the real column width)
+#   --left-col N                    left column visible width (default: half of
+#                                   the total width, or 44 when it is unknown)
+#   --single-column                 stack all rows instead of pairing (automatic
+#                                   below 60 columns, where two do not fit)
 #   --no-btrfs                      omit the btrfs row even if btrfs is mounted
 #   --details                       explain failed/retained units, timer jobs,
 #                                   storage pressure, and btrfs allocation/I/O
@@ -161,7 +166,14 @@ GRUB_BTRFS_CFG=/boot/grub/grub-btrfs.cfg
 SNAPSHOT_MAX=26
 DISK_WARN=85
 DISK_CRIT=95
-LEFT_COL=44
+DEFAULT_LEFT_COL=44
+# Below this many columns the two-column layout collides with itself, so the
+# rows stack instead. Measured against the longest right-column line the script
+# can produce ("storage" plus three filesystems).
+MIN_PAIRED_WIDTH=60
+LEFT_COL=""
+LEFT_COL_SET=0
+WIDTH=${TCLOCK_WIDGET_WIDTH:-}
 SINGLE_COLUMN=0
 NO_BTRFS=0
 DETAILS=0
@@ -196,7 +208,8 @@ while [ $# -gt 0 ]; do
                       BENIGN_ZOMBIES+=("$2"); shift 2 ;;
     --disk-warn)      need_val "$1" "${2-}"; is_uint "$2" || die "--disk-warn must be a number"; DISK_WARN=$2; shift 2 ;;
     --disk-crit)      need_val "$1" "${2-}"; is_uint "$2" || die "--disk-crit must be a number"; DISK_CRIT=$2; shift 2 ;;
-    --left-col)       need_val "$1" "${2-}"; is_uint "$2" || die "--left-col must be a number"; LEFT_COL=$2; shift 2 ;;
+    --width)          need_val "$1" "${2-}"; is_uint "$2" || die "--width must be a number"; WIDTH=$2; shift 2 ;;
+    --left-col)       need_val "$1" "${2-}"; is_uint "$2" || die "--left-col must be a number"; LEFT_COL=$2; LEFT_COL_SET=1; shift 2 ;;
     --single-column)  SINGLE_COLUMN=1; shift ;;
     --no-btrfs)       NO_BTRFS=1; shift ;;
     --details)        DETAILS=1; shift ;;
@@ -208,6 +221,26 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ "$DISK_WARN" -lt "$DISK_CRIT" ] || die "--disk-warn ($DISK_WARN) must be below --disk-crit ($DISK_CRIT)"
+
+# Column split. The bottom widget spans the terminal, so tclock hands over the
+# real width; halving it keeps the right column off the left one, which the
+# fixed 44 could not do on a narrow terminal or a wide one.
+derive_left_col() {
+  local width=${1-}
+  is_uint "$width" && [ "$width" -ge "$MIN_PAIRED_WIDTH" ] || { printf '%s' "$DEFAULT_LEFT_COL"; return; }
+  printf '%s' $(( width / 2 ))
+}
+
+# Two columns need room for both. Narrower than that, stacking is the only
+# layout that stays readable — and it is what the user would pass by hand.
+width_forces_single_column() {
+  local width=${1-}
+  is_uint "$width" || return 1
+  [ "$width" -lt "$MIN_PAIRED_WIDTH" ]
+}
+
+[ "$LEFT_COL_SET" = 1 ] || LEFT_COL=$(derive_left_col "$WIDTH")
+width_forces_single_column "$WIDTH" && SINGLE_COLUMN=1
 [ "$LEFT_COL" -ge 20 ] || die "--left-col must be at least 20"
 command -v systemctl >/dev/null 2>&1 || die "systemctl is required"
 apply_theme "$THEME"
