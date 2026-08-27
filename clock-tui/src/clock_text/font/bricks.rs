@@ -169,6 +169,63 @@ impl Font for BricksFont {
 mod tests {
     use super::*;
 
+    fn rows(buf: &Buffer, area: Rect) -> Vec<String> {
+        (area.top()..area.bottom())
+            .map(|y| {
+                (area.left()..area.right())
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect()
+            })
+            .collect()
+    }
+
+    // Regra do projeto: o mostrador só pode emitir bloco cheio. Meio bloco
+    // (`▀`/`▄`) só alinha com a grade de células em parte das fontes de
+    // terminal, então o mesmo dígito sai íntegro num terminal e costurado
+    // noutro. Ver AGENTS.md, seção "Mostrador do relógio".
+    #[test]
+    fn renders_digits_with_full_blocks_only() {
+        let font = BricksFont::new(1);
+        let area = Rect::new(0, 0, GLYPH_COLUMNS, GLYPH_ROWS);
+
+        for c in "0123456789:.-".chars() {
+            let mut buf = Buffer::empty(area);
+            font.draw_str(&c.to_string(), area, Style::default(), &mut buf);
+
+            for line in rows(&buf, area) {
+                assert!(
+                    line.chars().all(|ch| ch == '█' || ch == ' '),
+                    "glifo {c:?} usou meio bloco: {line:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn glyphs_are_six_columns_by_five_rows() {
+        let font = BricksFont::new(1);
+        assert_eq!(font.get_char_width(), 6);
+        assert_eq!(font.get_char_height(), 5);
+
+        let font = BricksFont::new(2);
+        assert_eq!(font.get_char_width(), 12);
+        assert_eq!(font.get_char_height(), 10);
+    }
+
+    #[test]
+    fn renders_zero_as_a_hollow_block() {
+        let font = BricksFont::new(1);
+        let area = Rect::new(0, 0, GLYPH_COLUMNS, GLYPH_ROWS);
+        let mut buf = Buffer::empty(area);
+
+        font.draw_str("0", area, Style::default(), &mut buf);
+
+        assert_eq!(
+            rows(&buf, area),
+            vec!["██████", "██  ██", "██  ██", "██  ██", "██████"]
+        );
+    }
+
     #[test]
     fn draw_str_respects_render_area_right_edge() {
         let font = BricksFont::new(2);
