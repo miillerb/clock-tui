@@ -27,6 +27,8 @@ fn app_in_clock_mode(clock: Clock, theme_state_path: Option<PathBuf>) -> App {
         timer: None,
         stopwatch: None,
         countdown: None,
+        help_visible: false,
+        help_scroll: 0,
     }
 }
 
@@ -210,6 +212,27 @@ fn clock_routes_arbitrary_widget_popup_keys_and_escape_closes() {
     app.on_widget_popup_key(KeyCode::Esc);
     assert!(!app.has_widget_popup_open());
     assert!(!app.open_widget_popup_action(KeyCode::F(1)));
+}
+
+#[test]
+fn help_panel_toggles_and_scrolls_modally() {
+    let mut app = app_in_clock_mode(
+        Clock::new(1, Style::default(), true, false, true, None, vec![], vec![]),
+        None,
+    );
+
+    assert!(!app.has_help_open());
+    app.toggle_help();
+    assert!(app.has_help_open());
+
+    app.on_help_key(KeyCode::PageDown);
+    app.on_help_key(KeyCode::Home);
+    app.on_help_key(KeyCode::Down);
+    assert!(app.help_scroll > 0);
+
+    app.on_help_key(KeyCode::Esc);
+    assert!(!app.has_help_open());
+    assert_eq!(app.help_scroll, 0);
 }
 
 fn builtin_theme_names() -> Vec<String> {

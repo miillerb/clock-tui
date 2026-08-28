@@ -7,7 +7,10 @@ use chrono_tz::Tz;
 use clap::Subcommand;
 use crossterm::event::KeyCode;
 use ratatui::{
+    layout::Rect,
     style::{Color, Style},
+    text::{Line, Text},
+    widgets::{Block, Borders, Clear, Paragraph, Widget, Wrap},
     Frame,
 };
 
@@ -122,6 +125,7 @@ const DEFAULT_CLOCK_SIZE: u16 = 1;
 pub(crate) const DEFAULT_TIMER_WORK_MINUTES: i64 = 25;
 pub(crate) const DEFAULT_TIMER_BREAK_MINUTES: i64 = 5;
 const WIDGET_THEME_ENV: &str = "TCLOCK_WIDGET_THEME";
+const HELP_TITLE: &str = " Atalhos ";
 
 #[derive(clap::Parser, Default)]
 #[command(name = "tclock", about = "A clock app in terminal", long_about = None)]
@@ -155,6 +159,10 @@ pub struct App {
     stopwatch: Option<Stopwatch>,
     #[arg(skip)]
     countdown: Option<Countdown>,
+    #[arg(skip)]
+    help_visible: bool,
+    #[arg(skip)]
+    help_scroll: u16,
 }
 
 impl App {
@@ -292,6 +300,7 @@ impl App {
         } else if let Some(ref w) = self.countdown {
             f.render_widget(w, f.area());
         }
+        self.render_help(f);
     }
 
     pub fn tick(&mut self) {
@@ -313,6 +322,66 @@ impl App {
             KeyCode::Home => clock.scroll_active_widget_to_top(),
             KeyCode::End => clock.scroll_active_widget_to_bottom(),
             _ => {}
+        }
+    }
+
+    pub fn toggle_help(&mut self) {
+        self.help_visible = !self.help_visible;
+        if !self.help_visible {
+            self.help_scroll = 0;
+        }
+    }
+
+    pub fn has_help_open(&self) -> bool {
+        self.help_visible
+    }
+
+    pub fn on_help_key(&mut self, key: KeyCode) {
+        match key {
+            KeyCode::Esc | KeyCode::Char('?') => self.toggle_help(),
+            KeyCode::Up => self.help_scroll = self.help_scroll.saturating_sub(1),
+            KeyCode::Down => self.help_scroll = self.help_scroll.saturating_add(1),
+            KeyCode::PageUp => self.help_scroll = self.help_scroll.saturating_sub(10),
+            KeyCode::PageDown => self.help_scroll = self.help_scroll.saturating_add(10),
+            KeyCode::Home => self.help_scroll = 0,
+            KeyCode::End => self.help_scroll = u16::MAX,
+            _ => {}
+        }
+    }
+
+    fn render_help(&mut self, f: &mut Frame) {
+        if !self.help_visible {
+            return;
+        }
+
+        let area = f.area();
+        let popup = help_popup_area(area);
+        f.render_widget(Clear, popup);
+        let block = Block::default()
+            .title(HELP_TITLE)
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(Color::Cyan));
+        let inner = block.inner(popup);
+        f.render_widget(block, popup);
+        let max_scroll = help_content_height(inner.width)
+            .saturating_sub(usize::from(inner.height))
+            .min(usize::from(u16::MAX)) as u16;
+        self.help_scroll = self.help_scroll.min(max_scroll);
+        Paragraph::new(help_text())
+            .style(Style::default().fg(Color::White))
+            .wrap(Wrap { trim: false })
+            .scroll((self.help_scroll, 0))
+            .render(inner, f.buffer_mut());
+    }
+
+    pub fn on_help_scroll(&mut self, delta: i16) {
+        let key = if delta.is_negative() {
+            KeyCode::Up
+        } else {
+            KeyCode::Down
+        };
+        for _ in 0..delta.unsigned_abs() {
+            self.on_help_key(key);
         }
     }
 
@@ -389,6 +458,49 @@ impl App {
             println!("Stopwatch time: {}", w.get_display_time());
         }
     }
+}
+
+fn help_popup_area(area: Rect) -> Rect {
+    let width = area.width.saturating_sub(4).clamp(1, 72);
+    let height = area.height.saturating_sub(4).clamp(1, 20);
+    Rect {
+        x: area.x + area.width.saturating_sub(width) / 2,
+        y: area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    }
+}
+
+fn help_text() -> Text<'static> {
+    Text::from(vec![
+        Line::from("RELÓGIO"),
+        Line::from("  q             sair"),
+        Line::from("  c             relógio"),
+        Line::from("  w             cronômetro"),
+        Line::from("  t             timer"),
+        Line::from("  Espaço        pausar / continuar"),
+        Line::from(""),
+        Line::from("WIDGETS"),
+        Line::from("  T             trocar tema"),
+        Line::from("  g             trocar grupo"),
+        Line::from("  z             mostrar só o relógio"),
+        Line::from("  Home / End    início / fim do widget"),
+        Line::from("  u / p / d     ações dos widgets"),
+        Line::from(""),
+        Line::from("PAINÉIS"),
+        Line::from("  ?             abrir / fechar esta ajuda"),
+        Line::from("  Esc           fechar painel"),
+        Line::from("  ↑ ↓ PgUp PgDn rolar"),
+    ])
+}
+
+fn help_content_height(width: u16) -> usize {
+    let width = usize::from(width.max(1));
+    help_text()
+        .lines
+        .iter()
+        .map(|line| line.width().max(1).div_ceil(width))
+        .sum()
 }
 
 fn handle_key<T: Pause>(widget: &mut T, key: KeyCode) {

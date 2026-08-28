@@ -64,6 +64,10 @@ fn print_theme_names() {
 /// modal; then a widget's own binding, which may shadow a mode switch; and
 /// only then the built-in keys.
 fn on_key(app: &mut App, key: KeyCode) -> Flow {
+    if app.has_help_open() {
+        app.on_help_key(key);
+        return Flow::Continue;
+    }
     if key == KeyCode::Char('q') {
         return Flow::Quit;
     }
@@ -72,6 +76,10 @@ fn on_key(app: &mut App, key: KeyCode) -> Flow {
         return Flow::Continue;
     }
     if app.open_widget_popup_action(key) {
+        return Flow::Continue;
+    }
+    if key == KeyCode::Char('?') {
+        app.toggle_help();
         return Flow::Continue;
     }
 
@@ -99,6 +107,14 @@ fn on_key(app: &mut App, key: KeyCode) -> Flow {
 }
 
 fn on_mouse(app: &mut App, mouse: MouseEvent) {
+    if app.has_help_open() {
+        match mouse.kind {
+            MouseEventKind::ScrollDown => app.on_help_scroll(1),
+            MouseEventKind::ScrollUp => app.on_help_scroll(-1),
+            _ => {}
+        }
+        return;
+    }
     match mouse.kind {
         MouseEventKind::ScrollDown => app.on_mouse_scroll(mouse.column, mouse.row, 1),
         MouseEventKind::ScrollUp => app.on_mouse_scroll(mouse.column, mouse.row, -1),
