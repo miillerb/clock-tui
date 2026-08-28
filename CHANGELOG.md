@@ -15,6 +15,100 @@ including `v0.13.2` are the upstream fork's; entries below `v0.6.1` belong to th
 original [`race604/clock-tui`](https://github.com/race604/clock-tui) and are
 summarised rather than enumerated.
 
+## [0.17.0] - 2026-08-28
+
+### Added
+
+- A modal keyboard-shortcuts panel opened with `?`, with keyboard and mouse
+  scrolling and Portuguese labels.
+
+## [0.16.1] - 2026-08-27
+
+### Changed
+
+- AI usage gives Kimi the same compact three-line presentation as the other
+  providers.
+- System health sizes its output to the width reported by tclock.
+- Clock widgets keep a consistent two-column gap.
+
+### Fixed
+
+- Widget command errors identify both the command and its source file.
+- Seconds are dropped instead of clipped when the clock is too narrow.
+
+### Internal
+
+- Clock widget responsibilities were split into focused modules and covered by
+  more targeted tests.
+
+## [0.16.0] - 2026-08-27
+
+### Added
+
+- Widget commands receive the width of their column so they can choose a
+  suitable compact layout.
+
+## [0.15.1] - 2026-08-27
+
+### Changed
+
+- The AI usage widget uses a compact panel suited to the clock layout.
+
+## [0.15.0] - 2026-08-27
+
+### Added
+
+- The theme selected with `Shift+T` is persisted outside `config.toml` and
+  restored on the next run.
+
+## [0.14.2] - 2026-08-26
+
+### Added
+
+- An AI usage example widget with support for multiple providers.
+
+### Build
+
+- Release archives include generated shell completions and the manpage.
+
+## [0.14.1] - 2026-08-26
+
+### Added
+
+- Registered themes participate in the `Shift+T` cycle.
+
+### Fixed
+
+- Theme names use Unicode-aware normalization.
+- Generated CLI assets are tracked and checked for drift in CI.
+
+### Documentation
+
+- Added the custom-theme registry guide.
+
+## [0.14.0] - 2026-08-26
+
+### Added
+
+- Themes can be registered in `theme.toml`, including custom colors and
+  overrides for built-in names.
+
+## [0.13.3] - 2026-08-26
+
+### Added
+
+- The Flexoki theme and a GitHub pending-pull-request example widget.
+
+### Changed
+
+- The clock header is rendered in Portuguese with the timezone on its own
+  line.
+- CI is split into ordered lint, security, and test jobs.
+
+### Security
+
+- `lru` updated to 0.18.2.
+
 ## [0.13.2] - 2026-08-25
 
 ### Fixed
@@ -191,6 +285,15 @@ Everything before this point is the original `race604/clock-tui`: the four
 modes (clock, timer, stopwatch, countdown), config-file support, and the
 stopwatch's exit-time display.
 
+[0.17.0]: https://github.com/akitaonrails/clock-tui/compare/v0.16.1...v0.17.0
+[0.16.1]: https://github.com/akitaonrails/clock-tui/compare/v0.16.0...v0.16.1
+[0.16.0]: https://github.com/akitaonrails/clock-tui/compare/v0.15.1...v0.16.0
+[0.15.1]: https://github.com/akitaonrails/clock-tui/compare/v0.15.0...v0.15.1
+[0.15.0]: https://github.com/akitaonrails/clock-tui/compare/v0.14.2...v0.15.0
+[0.14.2]: https://github.com/akitaonrails/clock-tui/compare/v0.14.1...v0.14.2
+[0.14.1]: https://github.com/akitaonrails/clock-tui/compare/v0.14.0...v0.14.1
+[0.14.0]: https://github.com/akitaonrails/clock-tui/compare/v0.13.3...v0.14.0
+[0.13.3]: https://github.com/akitaonrails/clock-tui/compare/v0.13.2...v0.13.3
 [0.13.2]: https://github.com/akitaonrails/clock-tui/compare/v0.13.1...v0.13.2
 [0.13.1]: https://github.com/akitaonrails/clock-tui/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/akitaonrails/clock-tui/compare/v0.12.1...v0.13.0

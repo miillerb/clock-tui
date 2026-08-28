@@ -194,8 +194,11 @@ fn widget_hit_testing_uses_last_rendered_viewports() {
     );
 
     assert_eq!(widgets.viewports.len(), 2);
-    assert_eq!(widgets.hit_test(1, 3), Some(0));
-    assert_eq!(widgets.hit_test(21, 3), Some(1));
+    let first = widgets.viewports[0];
+    let second = widgets.viewports[1];
+    assert_eq!(widgets.hit_test(first.x, first.y), Some(0));
+    assert_eq!(widgets.hit_test(second.x, second.y), Some(1));
+    assert_eq!(widgets.hit_test(first.x + first.width, first.y), None);
     assert_eq!(widgets.hit_test(0, 0), None);
 }
 
